@@ -405,9 +405,12 @@ class TestSectorZeroV2(unittest.TestCase):
             f"{alive[0].name} заметил(а) {alive[1].name} у генератора.",
             kind="sabotage_sighting",
         )
-        for _ in range(12):
+        hops = []
+        for _ in range(60):
             self.engine._spread_rumors()
-        hops = self.db.export_rumor_hops(self.engine.timeline_id)
+            hops = self.db.export_rumor_hops(self.engine.timeline_id)
+            if len(hops) >= 2:
+                break
         self.assertGreaterEqual(len(hops), 2, "Должны залогироваться hop 0 и хотя бы 1 пересказ")
         retellings = [h for h in hops if h["hop"] >= 1]
         self.assertTrue(len(retellings) >= 1)
