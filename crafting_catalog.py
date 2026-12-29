@@ -23,47 +23,81 @@ CATEGORIES = [
 
 # Стартовые рецепты (только 20 доступны в самом начале!)
 STARTER_RECIPES: List[Dict[str, Any]] = [
-    {"id": "rec_0001", "name": "Походная кровать", "category": "furniture", "tier": 1, "station": "hand",
+    {"id": "rec_0001", "name_en": "Field Bed", "name": "Походная кровать", "category": "furniture", "tier": 1, "station": "hand",
      "ingredients": {"wood": 2, "cloth": 2}, "barter_value": 12, "effect": {"type": "furniture", "key": "bed"}},
-    {"id": "rec_0002", "name": "Рабочий верстак", "category": "furniture", "tier": 1, "station": "hand",
+    {"id": "rec_0002", "name_en": "Workbench", "name": "Рабочий верстак", "category": "furniture", "tier": 1, "station": "hand",
      "ingredients": {"wood": 3, "stone": 2}, "barter_value": 15, "effect": {"type": "furniture", "key": "workbench"}},
-    {"id": "rec_0003", "name": "Личный сейф-шкаф", "category": "furniture", "tier": 1, "station": "workbench",
+    {"id": "rec_0003", "name_en": "Personal Safe Locker", "name": "Личный сейф-шкаф", "category": "furniture", "tier": 1, "station": "workbench",
      "ingredients": {"iron": 2, "wood": 1}, "barter_value": 14, "effect": {"type": "furniture", "key": "locker"}},
-    {"id": "rec_0004", "name": "Специализированный станок", "category": "furniture", "tier": 2, "station": "workbench",
+    {"id": "rec_0004", "name_en": "Specialty Station", "name": "Специализированный станок", "category": "furniture", "tier": 2, "station": "workbench",
      "ingredients": {"iron": 3, "electronics": 2, "stone": 2}, "barter_value": 30, "effect": {"type": "furniture", "key": "station"}},
-    {"id": "rec_0005", "name": "Каменная кирка", "category": "tools", "tier": 1, "station": "workbench",
+    {"id": "rec_0005", "name_en": "Stone Pickaxe", "name": "Каменная кирка", "category": "tools", "tier": 1, "station": "workbench",
      "ingredients": {"wood": 1, "stone": 2}, "barter_value": 9, "effect": {"type": "gather", "bonus": 1}},
-    {"id": "rec_0006", "name": "Каменный топор", "category": "tools", "tier": 1, "station": "workbench",
+    {"id": "rec_0006", "name_en": "Stone Axe", "name": "Каменный топор", "category": "tools", "tier": 1, "station": "workbench",
      "ingredients": {"wood": 1, "stone": 2}, "barter_value": 9, "effect": {"type": "gather", "bonus": 1}},
-    {"id": "rec_0007", "name": "Железный нож", "category": "weapons", "tier": 1, "station": "workbench",
+    {"id": "rec_0007", "name_en": "Iron Knife", "name": "Железный нож", "category": "weapons", "tier": 1, "station": "workbench",
      "ingredients": {"iron": 2, "wood": 1}, "barter_value": 14, "effect": {"type": "weapon", "atk": 4}},
-    {"id": "rec_0008", "name": "Армированная дубинка", "category": "weapons", "tier": 1, "station": "workbench",
+    {"id": "rec_0008", "name_en": "Reinforced Club", "name": "Армированная дубинка", "category": "weapons", "tier": 1, "station": "workbench",
      "ingredients": {"wood": 2, "scrap": 2}, "barter_value": 12, "effect": {"type": "weapon", "atk": 3}},
-    {"id": "rec_0009", "name": "Тканевый жилет", "category": "armor", "tier": 1, "station": "workbench",
+    {"id": "rec_0009", "name_en": "Cloth Vest", "name": "Тканевый жилет", "category": "armor", "tier": 1, "station": "workbench",
      "ingredients": {"cloth": 3}, "barter_value": 11, "effect": {"type": "armor", "def": 2}},
-    {"id": "rec_0010", "name": "Щит из профнастила", "category": "armor", "tier": 1, "station": "workbench",
+    {"id": "rec_0010", "name_en": "Scrap Metal Shield", "name": "Щит из профнастила", "category": "armor", "tier": 1, "station": "workbench",
      "ingredients": {"scrap": 2, "wood": 2}, "barter_value": 13, "effect": {"type": "armor", "def": 3}},
-    {"id": "rec_0011", "name": "Заплатка скафандра", "category": "suit_parts", "tier": 1, "station": "workbench",
+    {"id": "rec_0011", "name_en": "Hazmat Suit Patch", "name": "Заплатка скафандра", "category": "suit_parts", "tier": 1, "station": "workbench",
      "ingredients": {"cloth": 2, "iron": 1}, "barter_value": 14, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0012", "name": "Угольный фильтр", "category": "food_tech", "tier": 1, "station": "workbench",
+    {"id": "rec_0012", "name_en": "Charcoal Filter", "name": "Угольный фильтр", "category": "food_tech", "tier": 1, "station": "workbench",
      "ingredients": {"coal": 2, "cloth": 1}, "barter_value": 11, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0013", "name": "Консервный паёк", "category": "food_tech", "tier": 1, "station": "workbench",
+    {"id": "rec_0013", "name_en": "Canned Ration", "name": "Консервный паёк", "category": "food_tech", "tier": 1, "station": "workbench",
      "ingredients": {"wood": 1, "water": 1}, "barter_value": 10, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0014", "name": "Медная катушка", "category": "electronics", "tier": 1, "station": "workbench",
+    {"id": "rec_0014", "name_en": "Copper Coil", "name": "Медная катушка", "category": "electronics", "tier": 1, "station": "workbench",
      "ingredients": {"copper": 2, "iron": 1}, "barter_value": 13, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0015", "name": "Полевой бинт", "category": "chemistry", "tier": 1, "station": "hand",
+    {"id": "rec_0015", "name_en": "Field Bandage", "name": "Полевой бинт", "category": "chemistry", "tier": 1, "station": "hand",
      "ingredients": {"cloth": 2}, "barter_value": 8, "effect": {"type": "goods", "yield": 1}},
-    {"id": "rec_0016", "name": "Ящик крепежа", "category": "barter_goods", "tier": 1, "station": "workbench",
+    {"id": "rec_0016", "name_en": "Fastener Crate", "name": "Ящик крепежа", "category": "barter_goods", "tier": 1, "station": "workbench",
      "ingredients": {"scrap": 2, "wood": 1}, "barter_value": 12, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0017", "name": "Слиток железа", "category": "barter_goods", "tier": 1, "station": "workbench",
+    {"id": "rec_0017", "name_en": "Iron Ingot", "name": "Слиток железа", "category": "barter_goods", "tier": 1, "station": "workbench",
      "ingredients": {"iron": 2, "coal": 1}, "barter_value": 15, "effect": {"type": "goods", "yield": 2}},
-    {"id": "rec_0018", "name": "Каменный блок", "category": "furniture", "tier": 1, "station": "hand",
+    {"id": "rec_0018", "name_en": "Stone Block", "name": "Каменный блок", "category": "furniture", "tier": 1, "station": "hand",
      "ingredients": {"stone": 2}, "barter_value": 7, "effect": {"type": "goods", "yield": 1}},
-    {"id": "rec_0019", "name": "Деревянные доски", "category": "furniture", "tier": 1, "station": "hand",
+    {"id": "rec_0019", "name_en": "Wooden Planks", "name": "Деревянные доски", "category": "furniture", "tier": 1, "station": "hand",
      "ingredients": {"wood": 2}, "barter_value": 7, "effect": {"type": "goods", "yield": 1}},
-    {"id": "rec_0020", "name": "Простой фонарь", "category": "relics", "tier": 1, "station": "workbench",
+    {"id": "rec_0020", "name_en": "Simple Flashlight", "name": "Простой фонарь", "category": "relics", "tier": 1, "station": "workbench",
      "ingredients": {"copper": 1, "coal": 1}, "barter_value": 10, "effect": {"type": "goods", "yield": 2}},
 ]
+
+
+CATEGORIES_EN = {
+    "furniture": "Furniture & Base",
+    "tools": "Tools",
+    "weapons": "Weapons",
+    "armor": "Armor & Defense",
+    "suit_parts": "Hazmat Suit Parts",
+    "electronics": "Electronics",
+    "chemistry": "Medicine & Chemistry",
+    "food_tech": "Food & Water Tech",
+    "barter_goods": "Barter Goods",
+    "relics": "Modules & Relics",
+}
+
+_ADJECTIVES_EN = [
+    "Makeshift", "Reinforced", "Armored", "Tempered", "Bunker",
+    "Titanium", "Quartz", "Composite", "Tactical", "Experimental",
+    "Cryogenic", "Plasma", "Magnetic", "Isotope", "Industrial",
+    "Field", "Shielded", "Modular", "Precision", "Relic",
+]
+
+_NOUNS_BY_CAT_EN: Dict[str, List[str]] = {
+    "furniture": ["Rack", "Lamp", "Heater", "Partition", "Table"],
+    "tools": ["Pickaxe", "Cutter", "Multitool", "Welder", "Vein Scanner"],
+    "weapons": ["Machete", "Crossbow", "Shotgun", "Taser", "Railgun"],
+    "armor": ["Chestplate", "Helmet", "Exo-Shield", "Bracers", "Armor Plate"],
+    "suit_parts": ["Airlock Valve", "Helmet Visor", "O₂ Regulator", "Suit Membrane", "Armored Cuff"],
+    "electronics": ["Controller", "Capacitor", "Radio Module", "Memory Board", "Inverter"],
+    "chemistry": ["Stimulant", "Antitoxin", "Coagulant", "Iodine Solution", "Bio-Gel"],
+    "food_tech": ["Distiller", "Dry Ration", "Protein Bar", "Water Membrane", "Thermos"],
+    "barter_goods": ["Gear Set", "Cable Spool", "Drill Set", "Optic Lens", "Power Supply"],
+    "relics": ["Power Core", "Targeting Chip", "Crystal Buffer", "Stabilizer", "Sector Artifact"],
+}
 
 _ADJECTIVES = [
     "Кустарный", "Усиленный", "Армированный", "Закалённый", "Бункерный",
@@ -116,11 +150,15 @@ def build_crafting_catalog() -> Dict[str, Dict[str, Any]]:
         while cat_counts[cat_id] < 100:
             adj = _ADJECTIVES[idx_in_cat % len(_ADJECTIVES)]
             noun = nouns[(idx_in_cat // len(_ADJECTIVES)) % len(nouns)]
+            adj_en = _ADJECTIVES_EN[idx_in_cat % len(_ADJECTIVES_EN)]
+            noun_en = _NOUNS_BY_CAT_EN[cat_id][(idx_in_cat // len(_ADJECTIVES_EN)) % len(_NOUNS_BY_CAT_EN[cat_id])]
             mk = (idx_in_cat // (len(_ADJECTIVES) * len(nouns))) + 1
             tier = min(5, 1 + (idx_in_cat // 20))
             name = f"{adj} {noun}" if mk == 1 else f"{adj} {noun} Mk.{mk}"
+            name_en = f"{adj_en} {noun_en}" if mk == 1 else f"{adj_en} {noun_en} Mk.{mk}"
             if name in used_names:
                 name = f"{adj} {noun} #{seq}"
+                name_en = f"{adj_en} {noun_en} #{seq}"
             used_names.add(name)
 
             mat_pair = _TIER_MATERIALS[tier][idx_in_cat % len(_TIER_MATERIALS[tier])]
@@ -147,6 +185,7 @@ def build_crafting_catalog() -> Dict[str, Dict[str, Any]]:
             catalog[rid] = {
                 "id": rid,
                 "name": name,
+                "name_en": name_en,
                 "category": cat_id,
                 "tier": tier,
                 "station": station,

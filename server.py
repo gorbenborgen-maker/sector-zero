@@ -20,7 +20,7 @@ from config import (
     OLLAMA_BASE_URL,
     STATIC_DIR,
 )
-from crafting_catalog import CATEGORIES, CRAFTING_CATALOG
+from crafting_catalog import CATEGORIES, CATEGORIES_EN, CRAFTING_CATALOG
 from engine import SectorZeroEngine
 from i18n import get_lang, set_lang
 from llm_brain import LLMBrain
@@ -158,14 +158,17 @@ async def api_catalog(
             continue
         if category and r["category"] != category:
             continue
-        if ql and ql not in r["name"].lower() and ql not in r["id"].lower():
+        use_en = get_lang() == "en"
+        r_name = r.get("name_en", r["name"]) if use_en else r["name"]
+        if ql and ql not in r["name"].lower() and ql not in r.get("name_en", "").lower() and ql not in r["id"].lower():
             continue
-        items.append({**r, "unlocked": is_open})
+        items.append({**r, "name": r_name, "unlocked": is_open})
+    use_en = get_lang() == "en"
     return {
         "total": len(CRAFTING_CATALOG),
         "unlocked_total": len(unlocked_any),
         "matched": len(items),
-        "categories": [{"id": c[0], "name": c[1], "icon": c[2]} for c in CATEGORIES],
+        "categories": [{"id": c[0], "name": CATEGORIES_EN.get(c[0], c[1]) if use_en else c[1], "icon": c[2]} for c in CATEGORIES],
         "items": items[:limit],
     }
 
