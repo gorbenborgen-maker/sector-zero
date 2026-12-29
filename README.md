@@ -2,7 +2,7 @@
 
 > Autonomous 2D bunker survival simulation powered by local LLMs (Ollama) + Utility AI, featuring double-entry resource conservation, dynamic lighting, council trials with room alibis, delayed sabotage, rumors, and an interactive God Mode panel.
 
-![SECTOR ZERO Gameplay Demo](docs/demo.gif)
+![SECTOR ZERO Gameplay Demo](demo1.gif)
 
 [English](#english) | [Русский](#русский)
 
