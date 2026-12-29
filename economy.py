@@ -263,6 +263,21 @@ class EconomyLedger:
             got.append("воду")
         return True, f"Обменял(а) 1 товар в Раздатчике на {' и '.join(got)} со склада."
 
+    # === 4a. Аварийный паёк со склада при критическом голоде/жажде (без создания ресурсов, Ledger OK) ===
+    def take_emergency_ration(self, day: int, agent: AgentState) -> Tuple[bool, str]:
+        got: List[str] = []
+        if agent.hunger >= 68 and agent.inventory.get("rations", 0) == 0 and self.storage.get("rations", 0) >= 1:
+            self.storage["rations"] -= 1
+            agent.inventory["rations"] = agent.inventory.get("rations", 0) + 1
+            got.append("еду")
+        if agent.thirst >= 68 and agent.inventory.get("water", 0) == 0 and self.storage.get("water", 0) >= 1:
+            self.storage["water"] -= 1
+            agent.inventory["water"] = agent.inventory.get("water", 0) + 1
+            got.append("воду")
+        if not got:
+            return False, "На складе нет доступной еды/воды для аварийного пайка"
+        return True, f"Взял(а) аварийный паёк со склада ({' и '.join(got)})."
+
     # === 4b. Очистка воды из реального сырья (уголь + ткань -> чистая вода, Ledger OK) ===
     def purify_water(self, day: int, agent: AgentState, has_purifier: bool = False) -> Tuple[bool, str]:
         cost = WATER_PURIFY_COST_PURIFIER if has_purifier else WATER_PURIFY_COST_BASIC

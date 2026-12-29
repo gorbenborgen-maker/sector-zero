@@ -164,6 +164,27 @@ class Rumor:
     text: str
     kind: str
     witnessed_by: List[str] = field(default_factory=list)
+    origin_about_id: str = ""
+    origin_text: str = ""
+    origin_room: str = "common"
+    hop_count: int = 0
+    chain_stress_elevated: bool = False
+    last_fidelity: float = 1.0
+    versions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        if not self.origin_about_id:
+            self.origin_about_id = self.about_id
+        if not self.origin_text:
+            self.origin_text = self.text
+        if self.source_id and self.source_id not in self.versions:
+            self.versions[self.source_id] = {
+                "text": self.origin_text,
+                "about_id": self.origin_about_id,
+                "hop": 0,
+                "fidelity": 1.0,
+                "chain_stressed": False,
+            }
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -171,8 +192,14 @@ class Rumor:
             "day": self.day,
             "source_id": self.source_id,
             "about_id": self.about_id,
+            "origin_about_id": self.origin_about_id,
+            "origin_text": self.origin_text,
+            "origin_room": self.origin_room,
             "text": self.text,
             "kind": self.kind,
+            "hop_count": self.hop_count,
+            "chain_stress_elevated": self.chain_stress_elevated,
+            "last_fidelity": round(self.last_fidelity, 3),
             "witnessed_by": list(self.witnessed_by),
         }
 

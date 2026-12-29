@@ -89,6 +89,59 @@ class SaveDatabase:
                 strategy TEXT,
                 created_at REAL NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS rumor_hops (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timeline_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                phase TEXT NOT NULL,
+                rumor_id TEXT NOT NULL,
+                hop INTEGER NOT NULL,
+                from_id TEXT NOT NULL,
+                to_id TEXT NOT NULL,
+                room TEXT NOT NULL,
+                origin_about_id TEXT NOT NULL,
+                current_about_id TEXT NOT NULL,
+                origin_text TEXT NOT NULL,
+                heard_text TEXT NOT NULL,
+                bunker_rations INTEGER NOT NULL,
+                bunker_water INTEGER NOT NULL,
+                scarcity_tier TEXT NOT NULL,
+                speaker_stress REAL NOT NULL,
+                speaker_hunger REAL NOT NULL,
+                speaker_energy REAL NOT NULL,
+                listener_stress REAL NOT NULL,
+                stress_elevated INTEGER NOT NULL,
+                chain_stress_elevated INTEGER NOT NULL,
+                baseline_mutated INTEGER NOT NULL,
+                stress_mutated INTEGER NOT NULL,
+                any_mutated INTEGER NOT NULL,
+                fidelity REAL NOT NULL,
+                created_at REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS council_metrics (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timeline_id TEXT NOT NULL,
+                day INTEGER NOT NULL,
+                phase TEXT NOT NULL,
+                reason TEXT NOT NULL,
+                suspect_id TEXT NOT NULL,
+                suspect_name TEXT NOT NULL,
+                verdict TEXT NOT NULL,
+                votes_exile INTEGER NOT NULL,
+                votes_ban_suit INTEGER NOT NULL,
+                votes_acquit INTEGER NOT NULL,
+                hostility_ratio REAL NOT NULL,
+                bunker_rations INTEGER NOT NULL,
+                bunker_water INTEGER NOT NULL,
+                scarcity_tier TEXT NOT NULL,
+                avg_stress REAL NOT NULL,
+                alive_count INTEGER NOT NULL,
+                discontent REAL NOT NULL,
+                hope REAL NOT NULL,
+                created_at REAL NOT NULL
+            );
             """
         )
         self.conn.commit()
@@ -267,3 +320,199 @@ class SaveDatabase:
             (timeline_id, limit),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def log_rumor_hop(
+        self,
+        timeline_id: str,
+        day: int,
+        phase: str,
+        rumor_id: str,
+        hop: int,
+        from_id: str,
+        to_id: str,
+        room: str,
+        origin_about_id: str,
+        current_about_id: str,
+        origin_text: str,
+        heard_text: str,
+        bunker_rations: int,
+        bunker_water: int,
+        scarcity_tier: str,
+        speaker_stress: float,
+        speaker_hunger: float,
+        speaker_energy: float,
+        listener_stress: float,
+        stress_elevated: bool,
+        chain_stress_elevated: bool,
+        baseline_mutated: bool,
+        stress_mutated: bool,
+        fidelity: float,
+    ) -> None:
+        any_mut = 1 if (baseline_mutated or stress_mutated) else 0
+        self.conn.execute(
+            """
+            INSERT INTO rumor_hops (
+                timeline_id, day, phase, rumor_id, hop, from_id, to_id, room,
+                origin_about_id, current_about_id, origin_text, heard_text,
+                bunker_rations, bunker_water, scarcity_tier,
+                speaker_stress, speaker_hunger, speaker_energy, listener_stress,
+                stress_elevated, chain_stress_elevated,
+                baseline_mutated, stress_mutated, any_mutated, fidelity, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                timeline_id, int(day), str(phase), str(rumor_id), int(hop),
+                str(from_id), str(to_id), str(room),
+                str(origin_about_id), str(current_about_id), str(origin_text), str(heard_text),
+                int(bunker_rations), int(bunker_water), str(scarcity_tier),
+                round(float(speaker_stress), 2), round(float(speaker_hunger), 2),
+                round(float(speaker_energy), 2), round(float(listener_stress), 2),
+                1 if stress_elevated else 0, 1 if chain_stress_elevated else 0,
+                1 if baseline_mutated else 0, 1 if stress_mutated else 0,
+                any_mut, round(float(fidelity), 4), time.time(),
+            ),
+        )
+        self.conn.commit()
+
+    def log_council_metric(
+        self,
+        timeline_id: str,
+        day: int,
+        phase: str,
+        reason: str,
+        suspect_id: str,
+        suspect_name: str,
+        verdict: str,
+        votes_exile: int,
+        votes_ban_suit: int,
+        votes_acquit: int,
+        bunker_rations: int,
+        bunker_water: int,
+        scarcity_tier: str,
+        avg_stress: float,
+        alive_count: int,
+        discontent: float,
+        hope: float,
+    ) -> None:
+        total_v = max(1, int(votes_exile) + int(votes_ban_suit) + int(votes_acquit))
+        hostility = (int(votes_exile) + 0.5 * int(votes_ban_suit)) / total_v
+        self.conn.execute(
+            """
+            INSERT INTO council_metrics (
+                timeline_id, day, phase, reason, suspect_id, suspect_name, verdict,
+                votes_exile, votes_ban_suit, votes_acquit, hostility_ratio,
+                bunker_rations, bunker_water, scarcity_tier,
+                avg_stress, alive_count, discontent, hope, created_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                timeline_id, int(day), str(phase), str(reason),
+                str(suspect_id), str(suspect_name), str(verdict),
+                int(votes_exile), int(votes_ban_suit), int(votes_acquit),
+                round(hostility, 4), int(bunker_rations), int(bunker_water),
+                str(scarcity_tier), round(float(avg_stress), 2),
+                int(alive_count), round(float(discontent), 2), round(float(hope), 2),
+                time.time(),
+            ),
+        )
+        self.conn.commit()
+
+    def export_rumor_hops(self, timeline_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if timeline_id:
+            rows = self.conn.execute(
+                "SELECT * FROM rumor_hops WHERE timeline_id = ? ORDER BY id ASC",
+                (timeline_id,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM rumor_hops ORDER BY id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def export_council_metrics(self, timeline_id: Optional[str] = None) -> List[Dict[str, Any]]:
+        if timeline_id:
+            rows = self.conn.execute(
+                "SELECT * FROM council_metrics WHERE timeline_id = ? ORDER BY id ASC",
+                (timeline_id,),
+            ).fetchall()
+        else:
+            rows = self.conn.execute("SELECT * FROM council_metrics ORDER BY id ASC").fetchall()
+        return [dict(r) for r in rows]
+
+    def get_rumor_ecology_analytics(self, timeline_id: Optional[str] = None) -> Dict[str, Any]:
+        hops = self.export_rumor_hops(timeline_id)
+        councils = self.export_council_metrics(timeline_id)
+        retellings = [h for h in hops if h["hop"] >= 1]
+        tiers = ["abundant", "tight", "critical"]
+
+        def _agg(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+            n = len(items)
+            if n == 0:
+                return {
+                    "n": 0,
+                    "avg_fidelity": None,
+                    "baseline_mutation_rate": None,
+                    "stress_mutation_rate": None,
+                    "total_mutation_rate": None,
+                }
+            return {
+                "n": n,
+                "avg_fidelity": round(sum(x["fidelity"] for x in items) / n, 4),
+                "baseline_mutation_rate": round(sum(x["baseline_mutated"] for x in items) / n, 4),
+                "stress_mutation_rate": round(sum(x["stress_mutated"] for x in items) / n, 4),
+                "total_mutation_rate": round(sum(x["any_mutated"] for x in items) / n, 4),
+            }
+
+        by_scarcity = {}
+        for t in tiers:
+            t_items = [h for h in retellings if h["scarcity_tier"] == t]
+            by_scarcity[t] = {
+                "all": _agg(t_items),
+                "calm_chain": _agg([h for h in t_items if not h["chain_stress_elevated"]]),
+                "stressed_chain": _agg([h for h in t_items if h["chain_stress_elevated"]]),
+            }
+
+        by_hop = {}
+        for hp in (1, 2, 3):
+            if hp < 3:
+                h_items = [h for h in retellings if h["hop"] == hp]
+                key = f"hop_{hp}"
+            else:
+                h_items = [h for h in retellings if h["hop"] >= 3]
+                key = "hop_3plus"
+            by_hop[key] = {
+                "all": _agg(h_items),
+                "calm_chain": _agg([h for h in h_items if not h["chain_stress_elevated"]]),
+                "stressed_chain": _agg([h for h in h_items if h["chain_stress_elevated"]]),
+            }
+
+        council_by_scarcity = {}
+        for t in tiers:
+            c_items = [c for c in councils if c["scarcity_tier"] == t]
+            cn = len(c_items)
+            council_by_scarcity[t] = {
+                "n": cn,
+                "avg_hostility": round(sum(c["hostility_ratio"] for c in c_items) / cn, 4) if cn else None,
+                "exile_rate": round(sum(1 for c in c_items if c["verdict"] == "exile") / cn, 4) if cn else None,
+            }
+
+        calm_all = _agg([h for h in retellings if not h["chain_stress_elevated"]])
+        stressed_all = _agg([h for h in retellings if h["chain_stress_elevated"]])
+        hop3_calm = by_hop["hop_3plus"]["calm_chain"]["avg_fidelity"]
+        hop3_stressed = by_hop["hop_3plus"]["stressed_chain"]["avg_fidelity"]
+        divergence = None
+        if hop3_calm is not None and hop3_stressed is not None:
+            divergence = round(hop3_calm - hop3_stressed, 4)
+
+        return {
+            "total_rumor_events": len(hops),
+            "total_retellings": len(retellings),
+            "total_councils": len(councils),
+            "overall": _agg(retellings),
+            "calm_chain_overall": calm_all,
+            "stressed_chain_overall": stressed_all,
+            "hop3_fidelity_divergence": divergence,
+            "by_scarcity": by_scarcity,
+            "by_hop": by_hop,
+            "council_by_scarcity": council_by_scarcity,
+        }

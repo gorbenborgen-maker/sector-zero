@@ -1,6 +1,9 @@
 """FastAPI + WebSocket сервер для SECTOR ZERO v2 (каталог 1000 рецептов + скачивание логов ошибок и диалогов)."""
 from __future__ import annotations
 
+import csv
+import io
+
 import asyncio
 from contextlib import asynccontextmanager
 from typing import Any, Dict, Set
@@ -351,3 +354,30 @@ async def api_get_lang():
 async def api_set_lang(req: LangReq):
     chosen = set_lang(req.lang)
     return {"lang": chosen}
+
+
+@app.get("/api/analytics/rumor_ecology")
+async def api_rumor_ecology():
+    return engine.db.get_rumor_ecology_analytics(engine.timeline_id)
+
+
+@app.get("/api/analytics/rumor_ecology/csv")
+async def api_rumor_ecology_csv():
+    rows = engine.db.export_rumor_hops(engine.timeline_id)
+    buf = io.StringIO()
+    cols = [
+        "id", "timeline_id", "day", "phase", "rumor_id", "hop", "from_id", "to_id", "room",
+        "origin_about_id", "current_about_id", "bunker_rations", "bunker_water", "scarcity_tier",
+        "speaker_stress", "speaker_hunger", "speaker_energy", "listener_stress",
+        "stress_elevated", "chain_stress_elevated", "baseline_mutated", "stress_mutated",
+        "any_mutated", "fidelity", "origin_text", "heard_text",
+    ]
+    writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
+    writer.writeheader()
+    for r in rows:
+        writer.writerow(r)
+    return PlainTextResponse(
+        content=buf.getvalue(),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": 'attachment; filename="rumor_ecology_hops.csv"'},
+    )

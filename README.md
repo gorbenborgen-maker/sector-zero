@@ -2,11 +2,11 @@
 
 > Autonomous 2D bunker survival simulation powered by local LLMs (Ollama) + Utility AI, featuring double-entry resource conservation, dynamic lighting, council trials with room alibis, delayed sabotage, rumors, and an interactive God Mode panel.
 
-![SECTOR ZERO Gameplay Demo](demo1.gif)
+![SECTOR ZERO 2.5D Bunker Screenshot](docs/screenshot.jpg)
 
 [English](#english) | [Русский](#русский)
 
-**Version:** `v1.0` · **License:** [MIT](LICENSE) · **Zero CDN / Zero External Game Engines**
+**Version:** `v2.0` · **License:** [MIT](LICENSE) · **Zero CDN / Zero External Game Engines**
 
 ---
 
@@ -29,6 +29,12 @@ python main.py
 ```
 
 Open `http://127.0.0.1:8080` if the browser does not launch automatically.
+
+### Information Ecology Experiment (v2.0)
+```bash
+python experiment_rumor_ecology.py --seeds 8 --days 10
+```
+Logs every rumor retelling hop (`rumor_hops`) and Bunker Council verdict (`council_metrics`) in SQLite, separating uniform baseline drift (null hypothesis) from stress/scarcity-driven distortion, and exports `rumor_ecology_v2_chart.png` + CSV.
 
 ### Running Tests
 ```bash

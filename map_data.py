@@ -114,7 +114,7 @@ INITIAL_POIS: Dict[str, Dict] = {
         "x": 36, "y": 4,
         "rad_per_10s": 2.5,
         "loot": {"wood": 16, "cloth": 5},
-        "regen": {"wood": 1},
+        "regen": {"wood": 2, "cloth": 1},
     },
     "poi_market": {
         "name": "Супермаркет",
@@ -128,7 +128,7 @@ INITIAL_POIS: Dict[str, Dict] = {
         "x": 36, "y": 12,
         "rad_per_10s": 4.5,
         "loot": {"stone": 16, "coal": 12, "copper": 6},
-        "regen": {"stone": 1, "coal": 1},
+        "regen": {"stone": 1, "coal": 2},
     },
     "poi_pharmacy": {
         "name": "Аптека и Текстиль",
@@ -142,7 +142,7 @@ INITIAL_POIS: Dict[str, Dict] = {
         "x": 36, "y": 20,
         "rad_per_10s": 7.0,
         "loot": {"iron": 16, "copper": 9, "coal": 7},
-        "regen": {"iron": 1},
+        "regen": {"iron": 1, "coal": 1},
     },
     "poi_convoy": {
         "name": "Свалка / Конвой",

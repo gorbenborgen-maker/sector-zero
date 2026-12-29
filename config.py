@@ -134,7 +134,7 @@ INITIAL_STORAGE = {
 }
 
 # Респавн жильных ресурсов Пустоши (редкий и ограниченный, БЕЗ еды/воды)
-POI_REGEN_INTERVAL_SEC = 120.0
+POI_REGEN_INTERVAL_SEC = 62.0
 POI_REGEN_CAP = 10
 
 # Реальные рецепты получения еды и воды из сырья (без магии раздатчика!)
@@ -165,8 +165,8 @@ INITIAL_SUITS = [
 ]
 
 # === Балансная система поломки и ремонта скафандра ЗА РЕСУРСЫ ===
-SUIT_WEAR_PER_SEC_NORMAL = 0.32       # ~18% износа за 33с вылазки
-SUIT_WEAR_PER_SEC_STORM = 0.95        # В бурю износ почти в 3 раза быстрее
+SUIT_WEAR_PER_SEC_NORMAL = 0.16       # ~8-10% износа за вылазку (баланс v2.1)
+SUIT_WEAR_PER_SEC_STORM = 0.55        # В бурю износ в ~3.4 раза быстрее
 SUIT_WORN_INTEGRITY = 60.0            # 30–59%: Потёртый (защита 70%, фильтр x1.35)
 SUIT_CRITICAL_INTEGRITY = 30.0        # 1–29%: Критический (защита 35%, фильтр x1.8)
 SUIT_REPAIR_TRIGGER_INTEGRITY = 58.0  # Ниже 58% жители стараются чинить скафандр за ресурсы
@@ -220,7 +220,7 @@ MONSTER_TEMPLATES = {
         "color": "#a3e635",
         "max_hp": 38.0,
         "atk": 5.0,
-        "suit_dmg": 3.5,
+        "suit_dmg": 2.0,
         "blueprint_chance": 0.45,
         "blueprint_qty": (1, 1),
         "loot": [("cloth", 2), ("rations", 1)],
@@ -233,7 +233,7 @@ MONSTER_TEMPLATES = {
         "color": "#f59e0b",
         "max_hp": 68.0,
         "atk": 9.0,
-        "suit_dmg": 6.0,
+        "suit_dmg": 3.5,
         "blueprint_chance": 0.65,
         "blueprint_qty": (1, 1),
         "loot": [("scrap", 2), ("iron", 2), ("coal", 1)],
@@ -246,7 +246,7 @@ MONSTER_TEMPLATES = {
         "color": "#fb7185",
         "max_hp": 115.0,
         "atk": 14.0,
-        "suit_dmg": 9.0,
+        "suit_dmg": 5.5,
         "blueprint_chance": 0.85,
         "blueprint_qty": (1, 2),
         "loot": [("stone", 3), ("iron", 2), ("copper", 2)],
@@ -271,7 +271,7 @@ MAX_ACTIVE_MONSTERS = 6
 MONSTER_RESPAWN_SEC = 24.0
 
 # === Потребление и штрафы ===
-DAILY_FUEL_BUNKER = 2
+DAILY_FUEL_BUNKER = 1
 DAILY_FILTER_BUNKER = 1
 STARVATION_HP_LOSS = 15.0
 DEHYDRATION_HP_LOSS = 17.0
@@ -450,3 +450,53 @@ ALLOWED_ACTIONS = {
     "speak",
     "wait",
 }
+
+
+# === Обязательные квесты бункера с дедлайнами и последствиями (v2.2) ===
+MANDATORY_QUESTS = [
+    {
+        "id": "q1_airlock_supply",
+        "name": "Разведка периметра",
+        "name_en": "Perimeter Recon",
+        "desc": "Совершить 6 вылазок в Пустошь до Дня 7",
+        "desc_en": "Complete 6 wasteland expeditions by Day 7",
+        "deadline_day": 7,
+        "target": 6,
+    },
+    {
+        "id": "q2_wasteland_purge",
+        "name": "Зачистка Пустоши",
+        "name_en": "Wasteland Purge",
+        "desc": "Уничтожить 4 монстров до Дня 16",
+        "desc_en": "Eliminate 4 wasteland monsters by Day 16",
+        "deadline_day": 16,
+        "target": 4,
+    },
+    {
+        "id": "q3_clean_water",
+        "name": "Чистая вода",
+        "name_en": "Clean Water Grid",
+        "desc": "Построить Водоочиститель или очистить 16 порций воды до Дня 26",
+        "desc_en": "Build Water Purifier or purify 16 water rations by Day 26",
+        "deadline_day": 26,
+        "target": 16,
+    },
+    {
+        "id": "q4_armory_or_craft",
+        "name": "Арсенал и оборона",
+        "name_en": "Airlock Armory",
+        "desc": "Построить Арсенал шлюза или скрафтить 18 предметов до Дня 38",
+        "desc_en": "Build Airlock Armory or craft 18 items by Day 38",
+        "deadline_day": 38,
+        "target": 18,
+    },
+    {
+        "id": "q5_beacon_escape",
+        "name": "Радиомаяк эвакуации",
+        "name_en": "Evacuation Beacon",
+        "desc": "Завершить сборку Радиомаяка (100%) до Дня 60",
+        "desc_en": "Complete the Evacuation Beacon (100%) by Day 60",
+        "deadline_day": 60,
+        "target": 100,
+    },
+]

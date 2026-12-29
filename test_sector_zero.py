@@ -391,5 +391,174 @@ class TestSectorZeroV2(unittest.TestCase):
             set_lang(prev)
 
 
+
+    def test_15_v2_rumor_ecology_null_hypothesis_and_council_telemetry(self) -> None:
+        """Проверяет v2.0: трекинг rumor_hops (null vs stress), council_metrics и API аналитики."""
+        alive = list(self.engine.agents.values())
+        for a in alive:
+            a.room = "common"
+        # 1. Спавним органический слух и прогоняем несколько пересказов
+        r = self.engine._spawn_rumor(
+            alive[0],
+            alive[1],
+            "common",
+            f"{alive[0].name} заметил(а) {alive[1].name} у генератора.",
+            kind="sabotage_sighting",
+        )
+        for _ in range(12):
+            self.engine._spread_rumors()
+        hops = self.db.export_rumor_hops(self.engine.timeline_id)
+        self.assertGreaterEqual(len(hops), 2, "Должны залогироваться hop 0 и хотя бы 1 пересказ")
+        retellings = [h for h in hops if h["hop"] >= 1]
+        self.assertTrue(len(retellings) >= 1)
+        for h in retellings:
+            self.assertIn(h["scarcity_tier"], ("abundant", "tight", "critical"))
+            self.assertTrue(0.0 <= h["fidelity"] <= 1.0)
+            self.assertIn(h["baseline_mutated"], (0, 1))
+            self.assertIn(h["stress_mutated"], (0, 1))
+
+        # 2. Запускаем Совет бункера и проверяем council_metrics
+        import asyncio
+        self.engine.pending_incident = {"kind": "tension", "suspect_id": alive[1].id, "reason": "Тест Совета v2"}
+        asyncio.run(self.engine._run_council_meeting())
+        councils = self.db.export_council_metrics(self.engine.timeline_id)
+        self.assertGreaterEqual(len(councils), 1)
+        self.assertIn(councils[-1]["verdict"], ("exile", "ban_suit", "acquit"))
+
+        # 3. Проверяем агрегацию get_rumor_ecology_analytics
+        eco = self.db.get_rumor_ecology_analytics(self.engine.timeline_id)
+        self.assertGreaterEqual(eco["total_retellings"], 1)
+        self.assertGreaterEqual(eco["total_councils"], 1)
+        self.assertIn("abundant", eco["by_scarcity"])
+        self.assertIn("critical", eco["by_scarcity"])
+
+
+    def test_16_v21_survival_fixes_no_softlocks(self):
+        """Проверяет v2.1: отсутствие софт-локов (filter_charge=0, work_for_food, медблок, резерв ремонта, аварийный скафандр)."""
+        from utility_ai import choose_autonomous_goal
+
+        eng = SectorZeroEngine(self.db, self.brain)
+        eng.init_new_world("v21_survival_test")
+        a = eng.agents["eng"]
+
+        # 1) work_for_food + 0 goods при остром голоде -> аварийный паёк со склада (Ledger OK)
+        eng.active_laws = ["work_for_food"]
+        a.goods_produced_total = 0
+        a.built_items = []
+        a.inventory.pop("rations", None)
+        a.inventory.pop("goods", None)
+        a.hunger = 88.0
+        a.thirst = 20.0
+        a.hp = 90.0
+        a.radiation = 5.0
+        a.energy = 80.0
+        a.stress = 10.0
+        goal, target, _ = choose_autonomous_goal(
+            a, "day", False, True, False, 100.0, eng.ledger.storage, eng.suits,
+            eng.pois, list(eng.monsters.values()), eng.agents, active_laws=eng.active_laws,
+        )
+        self.assertEqual(goal, "emergency_ration")
+        ok, _ = eng.ledger.take_emergency_ration(eng.day, a)
+        self.assertTrue(ok)
+        self.assertEqual(a.inventory.get("rations", 0), 1)
+        ok_cons, diffs = eng.ledger.verify_conservation(eng.agents, eng.pois, eng.containers, corpses=eng.corpses, ground_drops=eng.ground_drops)
+        self.assertTrue(ok_cons, f"Conservation broken: {diffs}")
+
+        # 2) filter_charge=0 при storage['filters']==0 снаружи НЕ вызывает мгновенный возврат в шлюз
+        a.x, a.y, a.room = 34.0, 12.0, "wasteland"
+        a.suit_id = "suit_1"
+        a.target_poi = "poi_market"
+        a.radiation = 10.0
+        a.hp = 95.0
+        a.energy = 85.0
+        eng.suits["suit_1"].integrity = 70.0
+        eng.suits["suit_1"].filter_charge = 0.0
+        eng.ledger.storage["filters"] = 0
+        goal2, _, _ = choose_autonomous_goal(
+            a, "day", False, True, False, 100.0, eng.ledger.storage, eng.suits,
+            eng.pois, list(eng.monsters.values()), eng.agents,
+        )
+        self.assertEqual(goal2, "expedition")
+
+        # 3) Дезактивация в Медблоке снижает радиацию даже при 0 антирада
+        a.x, a.y, a.room = 5.0, 18.0, "medbay"
+        a.suit_id = None
+        a.radiation = 40.0
+        eng.ledger.storage["antirad"] = 0
+        eng.ledger.storage["medkits"] = 0
+        a.work_kind = "medbay"
+        eng._finish_work(a)
+        self.assertLess(a.radiation, 36.0)
+
+        # 4) Аварийный выход в повреждённом скафандре при 0 целых и 0 сырья ремонта
+        for s in eng.suits.values():
+            s.integrity = 2.0
+            s.owner_id = None
+            s.in_bunker = True
+        eng.ledger.storage["iron"] = 0
+        eng.ledger.storage["cloth"] = 0
+        equipped = eng._equip_free_suit(a, allow_damaged=True)
+        self.assertIsNotNone(equipped)
+
+
+
+
+    def test_17_v22_mandatory_quests_and_living_balance(self):
+        """Проверяет v2.2: обязательные квесты с дедлайнами, лимит бесплатного Медблока и вариативность сидов."""
+        import random
+        random.seed(777)
+        eng1 = SectorZeroEngine(self.db, self.brain)
+        eng1.init_new_world("v22_q_test_1")
+
+        # Активен первый обязательный квест
+        aq = eng1._active_quest()
+        self.assertIsNotNone(aq)
+        self.assertEqual(aq["id"], "q1_airlock_supply")
+
+        # Выполнение 6 вылазок завершает квест и открывает следующий
+        eng1.quest_stats["expeditions"] = 6
+        eng1._update_mandatory_quests()
+        self.assertEqual(eng1.quests[0]["status"], "completed")
+        self.assertEqual(eng1._active_quest()["id"], "q2_wasteland_purge")
+
+        # Пропуск дедлайна второго квеста помечает его проваленным и накладывает штраф
+        eng1.day = 20
+        eng1._update_mandatory_quests()
+        self.assertEqual(eng1.quests[1]["status"], "failed")
+
+        # Лимит бесплатного Медблока без антирада (радиация не опускается ниже 18)
+        a = eng1.agents["eng"]
+        a.radiation = 22.0
+        a.hp = 60.0
+        eng1.ledger.storage["antirad"] = 0
+        eng1.ledger.storage["medkits"] = 0
+        a.work_kind = "medbay"
+        eng1._finish_work(a)
+        self.assertGreaterEqual(a.radiation, 18.0)
+        self.assertLessEqual(a.hp, 72.0)
+
+        # Вариативность сидов: разные сиды дают разную world_harshness
+        random.seed(111)
+        eng_a = SectorZeroEngine(self.db, self.brain)
+        eng_a.init_new_world("v22_seed_a")
+        random.seed(999)
+        eng_b = SectorZeroEngine(self.db, self.brain)
+        eng_b.init_new_world("v22_seed_b")
+        self.assertNotEqual(round(eng_a.world_harshness, 4), round(eng_b.world_harshness, 4))
+
+        # Сохранение и загрузка чекпоинта сохраняют квесты, счётчики и суровость мира
+        eng1.world_harshness = 1.37
+        eng1._next_hazard_day = 25
+        cp_id = eng1.save_checkpoint("v22_persist_test")
+        eng_loaded = SectorZeroEngine(self.db, self.brain)
+        eng_loaded.init_new_world("v22_loaded_target")
+        self.assertTrue(eng_loaded.load_checkpoint(cp_id))
+        self.assertEqual(eng_loaded.quests[0]["status"], "completed")
+        self.assertEqual(eng_loaded.quests[1]["status"], "failed")
+        self.assertEqual(eng_loaded.quest_stats.get("expeditions"), 6)
+        self.assertAlmostEqual(eng_loaded.world_harshness, 1.37, places=2)
+        self.assertEqual(eng_loaded._next_hazard_day, 25)
+
+
 if __name__ == "__main__":
     unittest.main()
