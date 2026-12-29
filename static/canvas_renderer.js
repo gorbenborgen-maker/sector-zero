@@ -519,7 +519,18 @@ const ROLE_ICONS = {
   "Хакер": "💻",
   "Интендант": "📋",
   "Охранник": "🛡️",
+  "Engineer": "🔧",
+  "Stalker": "🧭",
+  "Medic": "⚕️",
+  "Hacker": "💻",
+  "Quartermaster": "📋",
+  "Guard": "🛡️",
 };
+
+function _isEnCanvas(st) {
+  if (st && st.lang) return st.lang === "en";
+  return !!(window.SZ_I18N && window.SZ_I18N.getLang() === "en");
+}
 
 class SectorZeroRenderer {
   constructor(canvas, onSelectAgent) {
@@ -631,7 +642,7 @@ class SectorZeroRenderer {
         }
       }
       // Трассеры выстрелов при бое с монстром
-      if (a.alive && a.activity && a.activity.startsWith("Бой:") && Math.random() < dt * 2.5) {
+      if (a.alive && a.activity && (a.activity.startsWith("Бой:") || a.activity.startsWith("Fighting:")) && Math.random() < dt * 2.5) {
         const mob = (st.monsters || []).find((m) => m.alive && Math.hypot(m.x - a.x, m.y - a.y) < 4.5);
         if (mob) {
           this.particles.spawnTracer((sp.x + 0.5) * T, (sp.y + 0.4) * T, mob.x * T, mob.y * T);
@@ -800,16 +811,32 @@ class SectorZeroRenderer {
     ctx.fillStyle = "rgba(9, 13, 22, 0.78)";
     ctx.fillRect(14, 3, 415, 16);
     ctx.fillRect(32 * T, 3, 330, 16);
+    const isEn = _isEnCanvas(st);
     ctx.fillStyle = "#cbd5e1";
     ctx.font = "bold 10.5px Inter, system-ui, sans-serif";
-    ctx.fillText("ПОДЗЕМНЫЙ БУНКЕР • ОТСЕКИ, КРАФТ, БАРТЕР И РАДИОМАЯК", 20, 14);
+    ctx.fillText(
+      isEn
+        ? "UNDERGROUND BUNKER • COMPARTMENTS, CRAFT, BARTER & BEACON"
+        : "ПОДЗЕМНЫЙ БУНКЕР • ОТСЕКИ, КРАФТ, БАРТЕР И РАДИОМАЯК",
+      20, 14
+    );
     ctx.fillStyle = "#f59e0b";
-    ctx.fillText("РАДИОАКТИВНАЯ ПУСТОШЬ • ЛУТ, ЖИЛЫ И МОНСТРЫ", 32 * T + 6, 14);
+    ctx.fillText(
+      isEn
+        ? "RADIOACTIVE WASTELAND • LOOT, VEINS & MONSTERS"
+        : "РАДИОАКТИВНАЯ ПУСТОШЬ • ЛУТ, ЖИЛЫ И МОНСТРЫ",
+      32 * T + 6, 14
+    );
 
     if (this.airdropMode) {
       ctx.fillStyle = "rgba(245, 158, 11, 0.95)";
       ctx.font = "bold 12px Inter, sans-serif";
-      ctx.fillText("🎯 РЕЖИМ АИРДРОПА: кликните по любой точке Пустоши", 32 * T + 6, H - 12);
+      ctx.fillText(
+        isEn
+          ? "🎯 AIRDROP MODE: click anywhere in the Wasteland"
+          : "🎯 РЕЖИМ АИРДРОПА: кликните по любой точке Пустоши",
+        32 * T + 6, H - 12
+      );
     }
 
     // 18. Мини-карта в правом нижнем углу
@@ -912,7 +939,7 @@ class SectorZeroRenderer {
     // Аккуратная плашка названия комнаты
     ctx.font = "bold 9.5px Inter, system-ui, sans-serif";
     const maxW = r.zone === "wasteland" ? rw - 46 : rw - 10;
-    const shortName = r.id === "airlock" ? "Шлюз" : this._fitText(ctx, r.name, maxW);
+    const shortName = r.id === "airlock" ? (_isEnCanvas(st) ? "Airlock" : "Шлюз") : this._fitText(ctx, r.name, maxW);
     const boxW = Math.min(rw - 6, ctx.measureText(shortName).width + 10);
     ctx.fillStyle = "rgba(8, 12, 20, 0.84)";
     ctx.fillRect(rx + 3, ry + 3, boxW, 14);
@@ -928,11 +955,12 @@ class SectorZeroRenderer {
 
   _drawPrivateRoomProps(ctx, agent, rx, ry, rw, rh) {
     const built = new Set(agent.built_items || []);
+    const isEn = _isEnCanvas(this.state);
     const slots = [
-      { key: "bed", x: rx + 8, y: ry + 22, w: 48, h: 30, label: "Кровать" },
-      { key: "workbench", x: rx + rw - 56, y: ry + 22, w: 48, h: 28, label: "Верстак" },
-      { key: "locker", x: rx + 8, y: ry + rh - 38, w: 36, h: 30, label: "Шкаф" },
-      { key: "station", x: rx + rw - 58, y: ry + rh - 40, w: 50, h: 32, label: "Станок" },
+      { key: "bed", x: rx + 8, y: ry + 22, w: 48, h: 30, label: isEn ? "Bed" : "Кровать" },
+      { key: "workbench", x: rx + rw - 56, y: ry + 22, w: 48, h: 28, label: isEn ? "Bench" : "Верстак" },
+      { key: "locker", x: rx + 8, y: ry + rh - 38, w: 36, h: 30, label: isEn ? "Locker" : "Шкаф" },
+      { key: "station", x: rx + rw - 58, y: ry + rh - 40, w: 50, h: 32, label: isEn ? "Station" : "Станок" },
     ];
 
     for (const s of slots) {
@@ -1031,12 +1059,12 @@ class SectorZeroRenderer {
       show.forEach((item, idx) => {
         const lower = String(item).toLowerCase();
         let ic = "📦";
-        if (lower.includes("меч") || lower.includes("копь") || lower.includes("пистол") || lower.includes("нож")) ic = "⚔️";
-        else if (lower.includes("брон") || lower.includes("щит") || lower.includes("шлем")) ic = "🛡️";
-        else if (lower.includes("аптеч") || lower.includes("антирад") || lower.includes("стим")) ic = "🧪";
-        else if (lower.includes("плата") || lower.includes("датчик") || lower.includes("чип")) ic = "🔌";
-        else if (lower.includes("скаф") || lower.includes("фильтр")) ic = "🧰";
-        else if (lower.includes("кристал") || lower.includes("ядро")) ic = "💎";
+        if (lower.includes("меч") || lower.includes("копь") || lower.includes("пистол") || lower.includes("нож") || lower.includes("blade") || lower.includes("spear") || lower.includes("pistol") || lower.includes("knife") || lower.includes("baton") || lower.includes("club")) ic = "⚔️";
+        else if (lower.includes("брон") || lower.includes("щит") || lower.includes("шлем") || lower.includes("armor") || lower.includes("shield") || lower.includes("helmet") || lower.includes("vest")) ic = "🛡️";
+        else if (lower.includes("аптеч") || lower.includes("антирад") || lower.includes("стим") || lower.includes("medkit") || lower.includes("rad") || lower.includes("stim") || lower.includes("serum")) ic = "🧪";
+        else if (lower.includes("плата") || lower.includes("датчик") || lower.includes("чип") || lower.includes("board") || lower.includes("sensor") || lower.includes("chip") || lower.includes("relay")) ic = "🔌";
+        else if (lower.includes("скаф") || lower.includes("фильтр") || lower.includes("suit") || lower.includes("filter") || lower.includes("visor") || lower.includes("seal")) ic = "🧰";
+        else if (lower.includes("кристал") || lower.includes("ядро") || lower.includes("crystal") || lower.includes("core") || lower.includes("relic")) ic = "💎";
         ctx.fillText(ic, sx + idx * 16, sy + 1);
       });
     }
@@ -1200,7 +1228,7 @@ class SectorZeroRenderer {
       } else {
         ctx.fillStyle = "#64748b";
         ctx.font = "8px Inter, sans-serif";
-        ctx.fillText("ВЗЯТ", sx + 4, sy + 15);
+        ctx.fillText(_isEnCanvas(st) ? "OUT" : "ВЗЯТ", sx + 4, sy + 15);
       }
       // Полоска прочности скафандра
       const pct = Math.max(0, Math.min(1, (s.integrity || 0) / 100));
@@ -1313,7 +1341,7 @@ class SectorZeroRenderer {
         ctx.fillRect(rx + 3, ry + rh - 17, 56, 14);
         ctx.fillStyle = "#64748b";
         ctx.font = "9px Inter, sans-serif";
-        ctx.fillText("Пусто", rx + 8, ry + rh - 7);
+        ctx.fillText(_isEnCanvas(st) ? "Empty" : "Пусто", rx + 8, ry + rh - 7);
       }
     }
   }
@@ -1746,7 +1774,7 @@ class SectorZeroRenderer {
 
     ctx.fillStyle = "rgba(148, 163, 184, 0.78)";
     ctx.font = "8px Inter, sans-serif";
-    ctx.fillText(`x${this.camera.zoom.toFixed(1)} • ПКМ: сдвиг`, mx + 4, my + mh - 3);
+    ctx.fillText(`x${this.camera.zoom.toFixed(1)} • ${_isEnCanvas(st) ? "RMB: pan" : "ПКМ: сдвиг"}`, mx + 4, my + mh - 3);
     ctx.restore();
   }
 }

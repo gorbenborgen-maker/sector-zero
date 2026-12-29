@@ -1,30 +1,49 @@
 let chatFilter = 'all';
 // Клиент SECTOR ZERO v2: WebSocket, 60fps Canvas, отдельный Живой Чат, карточки наблюдателя, каталог 1000 рецептов и выгрузка логов.
 
+function isEnLang() {
+  if (window.SZ_I18N) return window.SZ_I18N.getLang() === "en";
+  return !!(latestState && latestState.lang === "en");
+}
+function tr(ru, en) {
+  return isEnLang() ? en : ru;
+}
+
 const RES_META = [
-  ["rations", "🥫", "Еда"],
-  ["water", "💧", "Вода"],
-  ["wood", "🪵", "Дерево"],
-  ["stone", "🪨", "Камень"],
-  ["iron", "⛓", "Железо"],
-  ["cloth", "🧵", "Ткань"],
-  ["electronics", "🔌", "Электроника"],
-  ["fuel", "⛽", "Топливо"],
+  ["rations", "🥫", "Еда", "Food"],
+  ["water", "💧", "Вода", "Water"],
+  ["wood", "🪵", "Дерево", "Wood"],
+  ["stone", "🪨", "Камень", "Stone"],
+  ["iron", "⛓", "Железо", "Iron"],
+  ["cloth", "🧵", "Ткань", "Cloth"],
+  ["electronics", "🔌", "Электроника", "Electronics"],
+  ["fuel", "⛽", "Топливо", "Fuel"],
 ];
 
-const TRAIT_LABELS = {
+const TRAIT_LABELS_RU = {
   saboteur: "Саботажник",
   hoarder: "Скряга",
   paranoid: "Параноик",
   altruist: "Альтруист",
   none: "Обычный",
 };
+const TRAIT_LABELS_EN = {
+  saboteur: "Saboteur",
+  hoarder: "Hoarder",
+  paranoid: "Paranoid",
+  altruist: "Altruist",
+  none: "Normal",
+};
+function traitLabel(key) {
+  const map = isEnLang() ? TRAIT_LABELS_EN : TRAIT_LABELS_RU;
+  return map[key] || key;
+}
 
 const FURN_SLOTS = [
-  ["bed", "🛏", "Кровать"],
-  ["workbench", "🛠", "Верстак"],
-  ["locker", "🗄", "Шкаф"],
-  ["station", "⚙️", "Станок"],
+  ["bed", "🛏", "Кровать", "Bed"],
+  ["workbench", "🛠", "Верстак", "Workbench"],
+  ["locker", "🗄", "Шкаф", "Locker"],
+  ["station", "⚙️", "Станок", "Station"],
 ];
 
 let latestState = null;
@@ -75,13 +94,16 @@ async function loadCatalog() {
   try {
     const res = await fetch(`/api/catalog?q=${q}&category=${cat}&only_unlocked=${onlyOpen}&limit=60`);
     const data = await res.json();
-    document.getElementById("catalog-header").textContent =
-      `Каталог крафта: открыто ${data.unlocked_total} из ${data.total} (найдено ${data.matched})`;
+    document.getElementById("catalog-header").textContent = isEnLang()
+      ? `Craft Catalog: ${data.unlocked_total} of ${data.total} unlocked (${data.matched} found)`
+      : `Каталог крафта: открыто ${data.unlocked_total} из ${data.total} (найдено ${data.matched})`;
     const list = document.getElementById("catalog-list");
     list.innerHTML = (data.items || [])
       .map((r) => {
         const ing = Object.entries(r.ingredients || {}).map(([k, v]) => `${k}×${v}`).join(", ");
-        const badge = r.unlocked ? `<span style="color:#86efac">✓ Открыт</span>` : `<span class="muted">🔒 Чертёж</span>`;
+        const badge = r.unlocked
+          ? `<span style="color:#86efac">${tr("✓ Открыт", "✓ Unlocked")}</span>`
+          : `<span class="muted">${tr("🔒 Чертёж", "🔒 Blueprint")}</span>`;
         return `
           <div class="cp-item" style="opacity:${r.unlocked ? 1 : 0.65}">
             <div>
@@ -101,25 +123,25 @@ document.getElementById("cat-filter").addEventListener("change", loadCatalog);
 document.getElementById("cat-only-open").addEventListener("change", loadCatalog);
 
 function renderTopbar(st) {
-  document.getElementById("timeline-badge").textContent = `Ветка ${st.timeline_id}`;
-  document.getElementById("phase-badge").textContent = `День ${st.day} • ${st.phase_label}`;
+  document.getElementById("timeline-badge").textContent = `${tr("Ветка", "Branch")} ${st.timeline_id}`;
+  document.getElementById("phase-badge").textContent = `${tr("День", "Day")} ${st.day} • ${st.phase_label}`;
   document.getElementById("phase-progress-bar").style.width = `${Math.round((st.phase_progress || 0) * 100)}%`;
 
   const bar = document.getElementById("resources-bar");
   const stg = st.storage || {};
-  const parts = RES_META.map(([k, icon, label]) => {
+  const parts = RES_META.map(([k, icon, labelRu, labelEn]) => {
     const val = stg[k] ?? 0;
     const low = (k === "rations" || k === "water" || k === "fuel") && val <= 4 ? "low" : "";
-    return `<span class="res-item ${low}" title="${label}">${icon}<b>${val}</b></span>`;
+    return `<span class="res-item ${low}" title="${tr(labelRu, labelEn)}">${icon}<b>${val}</b></span>`;
   });
   const cs = st.catalog_stats || { total: 1000, unlocked_any: 20 };
-  parts.push(`<span class="res-item" title="Открытые рецепты крафта">📜<b>${cs.unlocked_any}/${cs.total}</b></span>`);
-  parts.push(`<span class="res-item ${st.oxygen < 45 ? "low" : ""}" title="Кислород">O₂<b>${Math.round(st.oxygen)}%</b></span>`);
-  parts.push(`<span class="res-item ${!st.power_on ? "low" : ""}" title="Генератор">⚡<b>${st.power_on ? Math.round(st.generator_integrity) + "%" : "OFF"}</b></span>`);
+  parts.push(`<span class="res-item" title="${tr("Открытые рецепты крафта", "Unlocked crafting recipes")}">📜<b>${cs.unlocked_any}/${cs.total}</b></span>`);
+  parts.push(`<span class="res-item ${st.oxygen < 45 ? "low" : ""}" title="${tr("Кислород", "Oxygen")}">O₂<b>${Math.round(st.oxygen)}%</b></span>`);
+  parts.push(`<span class="res-item ${!st.power_on ? "low" : ""}" title="${tr("Генератор", "Generator")}">⚡<b>${st.power_on ? Math.round(st.generator_integrity) + "%" : "OFF"}</b></span>`);
   parts.push(
     st.conservation_ok
-      ? `<span class="ledger-ok" title="Закон сохранения ресурсов">Ledger OK</span>`
-      : `<span class="ledger-bad" title="Расхождение ресурсов">Ledger !</span>`
+      ? `<span class="ledger-ok" title="${tr("Закон сохранения ресурсов", "Resource conservation OK")}">Ledger OK</span>`
+      : `<span class="ledger-bad" title="${tr("Расхождение ресурсов", "Resource ledger mismatch")}">Ledger !</span>`
   );
   bar.innerHTML = parts.join("");
 
@@ -127,15 +149,15 @@ function renderTopbar(st) {
   const jamDoor = (st.doors || []).find((d) => d.id === "door_airlock_out");
   const jamBtn = document.getElementById("god-jam-airlock");
   if (jamDoor && jamDoor.jammed) {
-    jamBtn.textContent = "🔓 Снять блок шлюза";
+    jamBtn.textContent = tr("🔓 Снять блок шлюза", "🔓 Unjam Airlock");
     jamBtn.classList.add("warn");
   } else {
-    jamBtn.textContent = "🔒 Заклинить шлюз";
+    jamBtn.textContent = tr("🔒 Заклинить шлюз", "🔒 Jam Airlock");
     jamBtn.classList.remove("warn");
   }
 
   const btnPause = document.getElementById("btn-pause");
-  btnPause.textContent = st.paused ? "Продолжить" : "Пауза";
+  btnPause.textContent = st.paused ? tr("Продолжить", "Resume") : tr("Пауза", "Pause");
   btnPause.classList.toggle("warn", st.paused);
 
   document.querySelectorAll(".speed-btn").forEach((b) => {
@@ -157,7 +179,7 @@ function renderTopbar(st) {
     pill.textContent = `Ollama ON (${ol.calls})`;
   } else {
     pill.className = "pill off";
-    pill.textContent = `Фолбэк (без Ollama)`;
+    pill.textContent = tr("Фолбэк (без Ollama)", "Fallback (no Ollama)");
   }
 
   if (!modelsInitialized && ol.fast_model) {
@@ -182,9 +204,9 @@ function renderObserverCards() {
     const energyPct = Math.max(0, Math.min(100, a.energy));
     const hpPct = Math.max(0, Math.min(100, a.hp));
 
-    const furnHtml = FURN_SLOTS.map(([k, icon, title]) => {
+    const furnHtml = FURN_SLOTS.map(([k, icon, titleRu, titleEn]) => {
       const ok = built.has(k);
-      return `<span class="furn-slot ${ok ? "built" : ""}" title="${title}: ${ok ? "построено" : "нет"}">${icon}</span>`;
+      return `<span class="furn-slot ${ok ? "built" : ""}" title="${tr(titleRu, titleEn)}: ${ok ? tr("построено", "built") : tr("нет", "none")}">${icon}</span>`;
     }).join("");
 
     const prog = a.work_progress > 0 && a.work_progress < 1 ? ` (${Math.round(a.work_progress * 100)}%)` : "";
@@ -200,26 +222,26 @@ function renderObserverCards() {
             <div class="mini-bar"><div style="width:${hpPct}%;background:#22c55e"></div></div>
             <span class="mini-bar-lbl">HP</span>
           </div>
-          <div class="mini-bar-wrap" title="Сытость: ${Math.round(foodPct)}%">
+          <div class="mini-bar-wrap" title="${tr("Сытость", "Satiety")}: ${Math.round(foodPct)}%">
             <div class="mini-bar"><div style="width:${foodPct}%;background:#f59e0b"></div></div>
-            <span class="mini-bar-lbl">Еда</span>
+            <span class="mini-bar-lbl">${tr("Еда", "Food")}</span>
           </div>
-          <div class="mini-bar-wrap" title="Вода: ${Math.round(waterPct)}%">
+          <div class="mini-bar-wrap" title="${tr("Вода", "Water")}: ${Math.round(waterPct)}%">
             <div class="mini-bar"><div style="width:${waterPct}%;background:#38bdf8"></div></div>
-            <span class="mini-bar-lbl">Вода</span>
+            <span class="mini-bar-lbl">${tr("Вода", "Wtr")}</span>
           </div>
-          <div class="mini-bar-wrap" title="Энергия: ${Math.round(energyPct)}%">
+          <div class="mini-bar-wrap" title="${tr("Энергия", "Energy")}: ${Math.round(energyPct)}%">
             <div class="mini-bar"><div style="width:${energyPct}%;background:#a78bfa"></div></div>
-            <span class="mini-bar-lbl">Сон</span>
+            <span class="mini-bar-lbl">${tr("Сон", "Rest")}</span>
           </div>
-          <div class="mini-bar-wrap" title="Стресс: ${Math.round(a.stress || 0)}%">
+          <div class="mini-bar-wrap" title="${tr("Стресс", "Stress")}: ${Math.round(a.stress || 0)}%">
             <div class="mini-bar"><div style="width:${Math.max(0, Math.min(100, a.stress || 0))}%;background:${(a.stress || 0) >= 80 ? "#ef4444" : "#f97316"}"></div></div>
-            <span class="mini-bar-lbl">Стр</span>
+            <span class="mini-bar-lbl">${tr("Стр", "Str")}</span>
           </div>
         </div>
         <div class="obs-furniture">
           <span>${furnHtml}</span>
-          <span class="muted" style="font-size:10px" title="Рецепты / Мобы / Бартер">📜${a.unlocked_count || 20} ⚔${a.monsters_killed || 0} 🤝${a.barter_count || 0}</span>
+          <span class="muted" style="font-size:10px" title="${tr("Рецепты / Мобы / Бартер", "Recipes / Mobs / Barter")}">📜${a.unlocked_count || 20} ⚔${a.monsters_killed || 0} 🤝${a.barter_count || 0}</span>
         </div>
       </div>
     `;
@@ -248,7 +270,7 @@ function _buildChatNode(m) {
   div.innerHTML = `
     <div class="chat-meta">
       <span class="chat-author" style="color:${m.color || "#38bdf8"}">${escapeHtml(m.name)}${tgt} <span class="muted">(${escapeHtml(m.role)})</span></span>
-      <span class="chat-room">Д${m.day} • ${escapeHtml(m.room)}</span>
+      <span class="chat-room">${tr("Д", "D")}${m.day} • ${escapeHtml(m.room)}</span>
     </div>
     <div class="chat-text">${escapeHtml(m.text)}</div>
   `;
@@ -275,7 +297,7 @@ function renderChat(st) {
   if (!msgs.length) {
     renderedChatKeys = [];
     renderedChatFilterKey = fKey;
-    box.innerHTML = `<div class="chat-empty">Пока нет реплик по выбранному фильтру. Диалоги жителей появятся здесь автоматически.</div>`;
+    box.innerHTML = `<div class="chat-empty">${tr("Пока нет реплик по выбранному фильтру. Диалоги жителей появятся здесь автоматически.", "No messages match this filter yet. Resident dialogues will appear here automatically.")}</div>`;
     if (jumpBtn) jumpBtn.classList.add("hidden");
     return;
   }
@@ -342,7 +364,7 @@ function renderEvents(st) {
     .reverse()
     .map((e) => `
       <div class="event-row kind-${escapeHtml(e.kind)}">
-        <div class="event-meta">Д${e.day} • ${escapeHtml(e.phase)} • <b>${escapeHtml(e.actor)}</b> (${escapeHtml(e.room)})</div>
+        <div class="event-meta">${tr("Д", "D")}${e.day} • ${escapeHtml(e.phase)} • <b>${escapeHtml(e.actor)}</b> (${escapeHtml(e.room)})</div>
         <div>${escapeHtml(e.text)}</div>
       </div>
     `)
@@ -353,8 +375,13 @@ function renderEvents(st) {
 function populateWhisperSelect(agents) {
   for (const id of ["whisper-agent", "trait-agent"]) {
     const sel = document.getElementById(id);
-    if (!sel || sel.options.length === agents.length) continue;
+    if (!sel) continue;
+    const sig = agents.map((a) => `${a.id}:${a.name}:${a.role}`).join("|");
+    if (sel.dataset.sig === sig) continue;
+    const prev = sel.value;
+    sel.dataset.sig = sig;
     sel.innerHTML = agents.map((a) => `<option value="${a.id}">${escapeHtml(a.name)} (${escapeHtml(a.role)})</option>`).join("");
+    if (prev && agents.some((a) => a.id === prev)) sel.value = prev;
   }
 }
 
@@ -364,9 +391,9 @@ function renderInspector() {
   const a = (latestState.agents || []).find((x) => x.id === selectedAgentId);
   if (!a) return;
 
-  const inv = Object.entries(a.inventory || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k}: ${v}`).join(", ") || "пусто";
+  const inv = Object.entries(a.inventory || {}).filter(([, v]) => v > 0).map(([k, v]) => `${k}: ${v}`).join(", ") || tr("пусто", "empty");
   const builtSet = new Set(a.built_items || []);
-  const builtText = FURN_SLOTS.map(([k, icon, label]) => `${icon} ${label}: <b>${builtSet.has(k) ? "есть" : "нет"}</b>`).join(" · ");
+  const builtText = FURN_SLOTS.map(([k, icon, labelRu, labelEn]) => `${icon} ${tr(labelRu, labelEn)}: <b>${builtSet.has(k) ? tr("есть", "yes") : tr("нет", "no")}</b>`).join(" · ");
 
   const trustLines = Object.entries(a.trust || {})
     .map(([oid, val]) => {
@@ -376,18 +403,18 @@ function renderInspector() {
     })
     .join("");
 
-  const notes = (a.memory_notes || []).map((n) => `<div>• ${escapeHtml(n)}</div>`).join("") || "<div class='muted'>Записей пока нет</div>";
+  const notes = (a.memory_notes || []).map((n) => `<div>• ${escapeHtml(n)}</div>`).join("") || `<div class='muted'>${tr("Записей пока нет", "No memory notes yet")}</div>`;
   const moodLines = (a.mood_modifiers || []).slice().reverse().map((m) => {
     const col = m.delta >= 0 ? "#86efac" : "#fca5a5";
     const sign = m.delta >= 0 ? "+" : "";
-    return `<div>${escapeHtml(m.label)}: <b style="color:${col}">${sign}${m.delta}</b> <span class="muted">(Д${m.day})</span></div>`;
-  }).join("") || "<div class='muted'>Нет активных модификаторов</div>";
+    return `<div>${escapeHtml(m.label)}: <b style="color:${col}">${sign}${m.delta}</b> <span class="muted">(${tr("Д", "D")}${m.day})</span></div>`;
+  }).join("") || `<div class='muted'>${tr("Нет активных модификаторов", "No active modifiers")}</div>`;
   const beliefLines = Object.entries(a.beliefs || {}).map(([oid, txt]) => {
     const other = latestState.agents.find((x) => x.id === oid);
     return `<div><b>${escapeHtml(other ? other.name : oid)}:</b> ${escapeHtml(txt)}</div>`;
-  }).join("") || "<div class='muted'>Убеждения ещё формируются</div>";
-  const alibiLines = (a.alibi_log || []).slice(-6).reverse().map((al) => `<div>• ${escapeHtml(al)}</div>`).join("") || "<div class='muted'>Перемещений пока нет</div>";
-  const thoughts = (a.recent_thoughts || []).slice().reverse().map((t) => `<div>💭 ${escapeHtml(t)}</div>`).join("") || "<div class='muted'>Мыслей пока нет</div>";
+  }).join("") || `<div class='muted'>${tr("Убеждения ещё формируются", "Beliefs are still forming")}</div>`;
+  const alibiLines = (a.alibi_log || []).slice(-6).reverse().map((al) => `<div>• ${escapeHtml(al)}</div>`).join("") || `<div class='muted'>${tr("Перемещений пока нет", "No movements logged yet")}</div>`;
+  const thoughts = (a.recent_thoughts || []).slice().reverse().map((t) => `<div>💭 ${escapeHtml(t)}</div>`).join("") || `<div class='muted'>${tr("Мыслей пока нет", "No thoughts yet")}</div>`;
 
   box.className = "";
   box.innerHTML = `
@@ -396,42 +423,42 @@ function renderInspector() {
         <div class="insp-name" style="color:${a.color}">${escapeHtml(a.name)}</div>
         <div class="muted">${escapeHtml(a.role)} • ${escapeHtml(a.station_name)}</div>
       </div>
-      <span class="insp-trait">${escapeHtml(TRAIT_LABELS[a.hidden_trait] || a.hidden_trait)}</span>
+      <span class="insp-trait">${escapeHtml(traitLabel(a.hidden_trait))}</span>
     </div>
 
     <div class="stat-grid">
       <div class="stat-box">HP: <b>${Math.round(a.hp)}</b></div>
-      <div class="stat-box">Энергия: <b>${Math.round(a.energy)}%</b></div>
-      <div class="stat-box">Голод: <b>${Math.round(a.hunger)}</b></div>
-      <div class="stat-box">Жажда: <b>${Math.round(a.thirst)}</b></div>
-      <div class="stat-box">Атака/Защита: <b>+${a.weapon_bonus}/+${a.armor_bonus}</b></div>
-      <div class="stat-box">Рецепты: <b>${a.unlocked_count || 20}/1000</b></div>
+      <div class="stat-box">${tr("Энергия", "Energy")}: <b>${Math.round(a.energy)}%</b></div>
+      <div class="stat-box">${tr("Голод", "Hunger")}: <b>${Math.round(a.hunger)}</b></div>
+      <div class="stat-box">${tr("Жажда", "Thirst")}: <b>${Math.round(a.thirst)}</b></div>
+      <div class="stat-box">${tr("Атака/Защита", "ATK / DEF")}: <b>+${a.weapon_bonus}/+${a.armor_bonus}</b></div>
+      <div class="stat-box">${tr("Рецепты", "Recipes")}: <b>${a.unlocked_count || 20}/1000</b></div>
     </div>
 
     <div class="stat-box" style="margin-bottom:8px">
-      <b>Действие:</b> ${a.activity_icon || ""} ${escapeHtml(a.activity)}<br/>
-      <b>Оружие / Броня:</b> ${escapeHtml(a.equipped_weapon || "нет")} / ${escapeHtml(a.equipped_armor || "нет")}<br/>
-      <b>Личная комната:</b> ${builtText}<br/>
-      <b>Рюкзак:</b> ${escapeHtml(inv)}<br/>
-      <b>Мобы / Бартер:</b> ⚔ ${a.monsters_killed || 0} / 🤝 ${a.barter_count || 0}<br/><b>Фокус ИИ:</b> ${escapeHtml(a.strategy_focus || "balanced")} • <b>Бойкот:</b> ${(a.boycott_ids || []).length || "нет"}
+      <b>${tr("Действие", "Action")}:</b> ${a.activity_icon || ""} ${escapeHtml(a.activity)}<br/>
+      <b>${tr("Оружие / Броня", "Weapon / Armor")}:</b> ${escapeHtml(a.equipped_weapon || tr("нет", "none"))} / ${escapeHtml(a.equipped_armor || tr("нет", "none"))}<br/>
+      <b>${tr("Личная комната", "Private Room")}:</b> ${builtText}<br/>
+      <b>${tr("Рюкзак", "Backpack")}:</b> ${escapeHtml(inv)}<br/>
+      <b>${tr("Мобы / Бартер", "Mobs / Barter")}:</b> ⚔ ${a.monsters_killed || 0} / 🤝 ${a.barter_count || 0}<br/><b>${tr("Фокус ИИ", "AI Focus")}:</b> ${escapeHtml(a.strategy_focus || "balanced")} • <b>${tr("Бойкот", "Boycott")}:</b> ${(a.boycott_ids || []).length || tr("нет", "none")}
     </div>
 
-    <div class="section-title">Доверие</div>
+    <div class="section-title">${tr("Доверие", "Trust")}</div>
     <div class="list-box">${trustLines}</div>
 
-    <div class="section-title">Модификаторы настроения</div>
+    <div class="section-title">${tr("Модификаторы настроения", "Mood Modifiers")}</div>
     <div class="list-box">${moodLines}</div>
 
-    <div class="section-title">Убеждения о соседях</div>
+    <div class="section-title">${tr("Убеждения о соседях", "Beliefs About Neighbors")}</div>
     <div class="list-box">${beliefLines}</div>
 
-    <div class="section-title">Журнал алиби</div>
+    <div class="section-title">${tr("Журнал алиби", "Alibi Log")}</div>
     <div class="list-box">${alibiLines}</div>
 
-    <div class="section-title">Последние мысли</div>
+    <div class="section-title">${tr("Последние мысли", "Recent Thoughts")}</div>
     <div class="list-box">${thoughts}</div>
 
-    <div class="section-title">Заметки памяти</div>
+    <div class="section-title">${tr("Заметки памяти", "Memory Notes")}</div>
     <div class="list-box">${notes}</div>
   `;
 }
@@ -443,10 +470,10 @@ function renderCheckpoints(checkpoints) {
     .map((c) => `
       <div class="cp-item">
         <div>
-          <strong>#${c.id}</strong> [${escapeHtml(c.timeline_id)}] Д${c.day} (${escapeHtml(c.phase)})
+          <strong>#${c.id}</strong> [${escapeHtml(c.timeline_id)}] ${tr("Д", "D")}${c.day} (${escapeHtml(c.phase)})
           <div class="muted">${escapeHtml(c.label)}</div>
         </div>
-        <button class="btn small" data-load-cp="${c.id}">Загрузить</button>
+        <button class="btn small" data-load-cp="${c.id}">${tr("Загрузить", "Load")}</button>
       </div>
     `)
     .join("");
@@ -460,6 +487,7 @@ function renderCheckpoints(checkpoints) {
 
 function applyState(st) {
   latestState = st;
+  syncLangFromState(st);
   renderer.setState(st);
   renderTopbar(st);
   renderObserverCards();
@@ -539,7 +567,7 @@ document.getElementById("btn-stranger-reject").addEventListener("click", () => a
 document.getElementById("god-probe").addEventListener("click", async () => {
   const q = document.getElementById("probe-question").value.trim();
   const box = document.getElementById("probe-results");
-  box.innerHTML = "<div class='muted'>Опрашиваю всех жителей…</div>";
+  box.innerHTML = `<div class='muted'>${tr("Опрашиваю всех жителей…", "Probing all residents…")}</div>`;
   const res = await apiPost("/api/god/probe", { question: q });
   box.innerHTML = (res.results || [])
     .map((r) => `<div class="probe-card" style="border-left-color:${r.color}"><b>${escapeHtml(r.name)}</b>: ${escapeHtml(r.answer)}</div>`)
@@ -549,18 +577,18 @@ document.getElementById("god-probe").addEventListener("click", async () => {
 document.getElementById("god-chronicle").addEventListener("click", async () => {
   const box = document.getElementById("chronicle-box");
   box.classList.remove("hidden");
-  box.textContent = "Генерирую хронику ветки…";
+  box.textContent = tr("Генерирую хронику ветки…", "Generating branch chronicle…");
   const res = await apiPost("/api/god/chronicle");
-  box.textContent = res.chronicle || "Нет данных";
+  box.textContent = res.chronicle || tr("Нет данных", "No data");
 });
 
 document.getElementById("btn-save-cp").addEventListener("click", async () => {
-  const label = document.getElementById("fork-label").value.trim() || "Ручной сейв";
+  const label = document.getElementById("fork-label").value.trim() || tr("Ручной сейв", "Manual save");
   const res = await apiPost("/api/timelines/save", { label });
   renderCheckpoints(res.checkpoints);
 });
 document.getElementById("btn-fork").addEventListener("click", async () => {
-  const label = document.getElementById("fork-label").value.trim() || "Альтернативная ветка";
+  const label = document.getElementById("fork-label").value.trim() || tr("Альтернативная ветка", "Alternate branch");
   const res = await apiPost("/api/timelines/fork", { label });
   renderCheckpoints(res.checkpoints);
 });
@@ -652,7 +680,7 @@ function drawResourceChart(st) {
   if (hist.length < 2) {
     ctx.fillStyle = "#64748b";
     ctx.font = "11px Inter, sans-serif";
-    ctx.fillText("Собираем историю ресурсов...", 70, H / 2);
+    ctx.fillText(tr("Собираем историю ресурсов...", "Collecting resource history..."), 70, H / 2);
     return;
   }
   const padL = 28, padR = 10, padT = 12, padB = 20;
@@ -696,8 +724,8 @@ function drawResourceChart(st) {
   }
   ctx.fillStyle = "#94a3b8";
   ctx.font = "9px Inter, sans-serif";
-  ctx.fillText(`Д${hist[0].day}`, padL, H - 5);
-  ctx.fillText(`Д${hist[hist.length - 1].day}`, W - 26, H - 5);
+  ctx.fillText(`${tr("Д", "D")}${hist[0].day}`, padL, H - 5);
+  ctx.fillText(`${tr("Д", "D")}${hist[hist.length - 1].day}`, W - 26, H - 5);
 }
 
 function drawRumorEcologyChart(st) {
@@ -711,9 +739,9 @@ function drawRumorEcologyChart(st) {
   if (!eco || !eco.total_retellings) {
     ctx.fillStyle = "#64748b";
     ctx.font = "11px Inter, sans-serif";
-    ctx.fillText("Ожидаем пересказы слухов (hop 1+)...", 48, H / 2);
+    ctx.fillText(tr("Ожидаем пересказы слухов (hop 1+)...", "Waiting for rumor retellings (hop 1+)..."), 48, H / 2);
     if (statsEl) {
-      statsEl.textContent = "🟢 Calm (Null) · 🔴 Stressed · 0 hops logged";
+      statsEl.textContent = tr("🟢 Спокойная (Null) · 🔴 Стресс · 0 пересказов", "🟢 Calm (Null) · 🔴 Stressed · 0 hops logged");
     }
     return;
   }
@@ -721,7 +749,7 @@ function drawRumorEcologyChart(st) {
   const padL = 30, padR = 14, padT = 14, padB = 22;
   const pw = W - padL - padR, ph = H - padT - padB;
   const tiers = ["abundant", "tight", "critical"];
-  const labels = ["Abundant", "Tight", "Critical"];
+  const labels = isEnLang() ? ["Abundant", "Tight", "Critical"] : ["Достаток", "Напряг", "Дефицит"];
 
   // Grid 0%..100%
   ctx.strokeStyle = "rgba(148,163,184,0.14)";
@@ -783,7 +811,7 @@ function drawRumorEcologyChart(st) {
     const div = eco.hop3_fidelity_divergence !== null
       ? ` · Δhop3: ${eco.hop3_fidelity_divergence >= 0 ? "+" : ""}${Math.round(eco.hop3_fidelity_divergence * 100)}pp`
       : "";
-    statsEl.textContent = `🟢 Calm: ${cFid} · 🔴 Stressed: ${sFid} · Hops: ${eco.total_retellings}${div}`;
+    statsEl.textContent = isEnLang() ? `🟢 Calm: ${cFid} · 🔴 Stressed: ${sFid} · Hops: ${eco.total_retellings}${div}` : `🟢 Спокойн.: ${cFid} · 🔴 Стресс: ${sFid} · Хопы: ${eco.total_retellings}${div}`;
   }
 }
 
@@ -794,7 +822,7 @@ if (btnAirdropClick) {
   btnAirdropClick.addEventListener("click", () => {
     renderer.airdropMode = !renderer.airdropMode;
     btnAirdropClick.classList.toggle("danger", renderer.airdropMode);
-    btnAirdropClick.textContent = renderer.airdropMode ? "❌ Отмена клика" : "📍 Клик по Пустоши";
+    btnAirdropClick.textContent = renderer.airdropMode ? tr("❌ Отмена клика", "❌ Cancel Click") : tr("📍 Клик по Пустоши", "📍 Click Wasteland");
   });
 }
 
@@ -809,7 +837,7 @@ document.getElementById("world-canvas").addEventListener("click", async (ev) => 
   renderer.airdropMode = false;
   if (btnAirdropClick) {
     btnAirdropClick.classList.remove("danger");
-    btnAirdropClick.textContent = "📍 Клик по Пустоши";
+    btnAirdropClick.textContent = tr("📍 Клик по Пустоши", "📍 Click Wasteland");
   }
 });
 
@@ -844,7 +872,7 @@ function renderBeaconAndOutcome(st) {
   if (bEl && st.beacon) {
     const bw = window.SZ_I18N ? window.SZ_I18N.t("beaconWord") : "Маяк";
     bEl.textContent = `📡 ${bw} ${Math.round(st.beacon.progress || 0)}%`;
-    bEl.title = `Этап ${(st.beacon.stage_idx || 0) + 1}/3: ${st.beacon.stage_name || ""}`;
+    bEl.title = `${tr("Этап", "Stage")} ${(st.beacon.stage_idx || 0) + 1}/3: ${st.beacon.stage_name || ""}`;
   }
   const qEl = document.getElementById("quest-badge");
   if (qEl) {
@@ -889,9 +917,13 @@ function renderBeaconAndOutcome(st) {
       cb.classList.remove("hidden");
       const vColor = lc.verdict === "exile" ? "#ef4444" : (lc.verdict === "ban_suit" ? "#f59e0b" : "#22c55e");
       cb.style.borderColor = vColor;
-      document.getElementById("council-title").textContent = `⚖️ СОВЕТ БУНКЕРА • День ${lc.day} • Подсудимый: ${lc.suspect}`;
-      document.getElementById("council-reason").textContent = `Повод: ${lc.reason || "Напряжение в бункере"}`;
-      const labels = { exile: "🚫 Изгнать", ban_suit: "🦺 Запрет скаф.", acquit: "✅ Оправдать" };
+      document.getElementById("council-title").textContent = isEnLang()
+        ? `⚖️ BUNKER COUNCIL • Day ${lc.day} • Accused: ${lc.suspect}`
+        : `⚖️ СОВЕТ БУНКЕРА • День ${lc.day} • Подсудимый: ${lc.suspect}`;
+      document.getElementById("council-reason").textContent = `${tr("Повод", "Reason")}: ${lc.reason || tr("Напряжение в бункере", "Bunker tension")}`;
+      const labels = isEnLang()
+        ? { exile: "🚫 Exile", ban_suit: "🦺 Ban Suit", acquit: "✅ Acquit" }
+        : { exile: "🚫 Изгнать", ban_suit: "🦺 Запрет скаф.", acquit: "✅ Оправдать" };
       const pills = (lc.vote_details || []).map((v) => `<span class="vote-pill ${escapeHtml(v.choice)}">${escapeHtml(v.voter)}: ${labels[v.choice] || v.choice}</span>`).join("");
       document.getElementById("council-votes").innerHTML = pills;
       const vEl = document.getElementById("council-verdict");
@@ -921,10 +953,14 @@ function renderBeaconAndOutcome(st) {
   if (ob) {
     if (st.game_outcome === "victory") {
       ob.classList.remove("hidden");
-      ob.innerHTML = `<div><strong>🏆 ПОБЕДА! РАДИОМАЯК ЭВАКУАЦИИ ЗАПУЩЕН!</strong> Сигнал спасения отправлен на День ${st.day}.</div>`;
+      ob.innerHTML = isEnLang()
+        ? `<div><strong>🏆 VICTORY! EVACUATION BEACON LAUNCHED!</strong> Rescue signal sent on Day ${st.day}.</div>`
+        : `<div><strong>🏆 ПОБЕДА! РАДИОМАЯК ЭВАКУАЦИИ ЗАПУЩЕН!</strong> Сигнал спасения отправлен на День ${st.day}.</div>`;
     } else if (st.game_outcome === "collapse") {
       ob.classList.remove("hidden");
-      ob.innerHTML = `<div><strong>☠️ КОЛЛАПС СЕКТОРА НОЛЬ</strong> Все жители погибли или изгнаны (День ${st.day}).</div>`;
+      ob.innerHTML = isEnLang()
+        ? `<div><strong>☠️ SECTOR ZERO COLLAPSE</strong> All residents died or were exiled (Day ${st.day}).</div>`
+        : `<div><strong>☠️ КОЛЛАПС СЕКТОРА НОЛЬ</strong> Все жители погибли или изгнаны (День ${st.day}).</div>`;
     } else {
       ob.classList.add("hidden");
     }
@@ -936,11 +972,11 @@ function renderMilestones(st) {
   if (!box) return;
   const ms = (st.milestones || []).slice().reverse();
   if (!ms.length) {
-    box.innerHTML = "<div class='muted'>Крупных сюжетных вех пока нет.</div>";
+    box.innerHTML = `<div class='muted'>${tr("Крупных сюжетных вех пока нет.", "No major story milestones yet.")}</div>`;
     return;
   }
   box.innerHTML = ms
-    .map((m) => `<div><b>Д${m.day}</b> • ${escapeHtml(m.title)} — <span class="muted">${escapeHtml(m.detail)}</span></div>`)
+    .map((m) => `<div><b>${tr("Д", "D")}${m.day}</b> • ${escapeHtml(m.title)} — <span class="muted">${escapeHtml(m.detail)}</span></div>`)
     .join("");
 }
 
@@ -976,7 +1012,7 @@ if (btnCouncil) {
     dismissedCouncilKey = "";
     btnCouncil.disabled = true;
     const prevTxt = btnCouncil.textContent;
-    btnCouncil.textContent = "⚖️ Совет созывается...";
+    btnCouncil.textContent = tr("⚖️ Совет созывается...", "⚖️ Convening council...");
     await apiPost("/api/god/council");
     setTimeout(() => {
       btnCouncil.disabled = false;
@@ -999,6 +1035,10 @@ function syncLangFromState(st) {
   if (st.lang !== appliedLang) {
     appliedLang = st.lang;
     window.SZ_I18N.applyI18n(st.lang);
+    lastChatSig = "";
+    lastEventsSig = "";
+    loadCatalog();
+    if (st.checkpoints) renderCheckpoints(st.checkpoints);
   }
 }
 
@@ -1009,5 +1049,9 @@ if (btnLang) {
     appliedLang = next;
     if (window.SZ_I18N) window.SZ_I18N.applyI18n(next);
     await apiPost("/api/lang", { lang: next });
+    lastChatSig = "";
+    lastEventsSig = "";
+    loadCatalog();
+    if (latestState) applyState(latestState);
   });
 }
