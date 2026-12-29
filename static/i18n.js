@@ -1,11 +1,11 @@
 /**
- * SECTOR ZERO v1.0 — Client-side RU / EN i18n dictionary & live DOM translator.
+ * SECTOR ZERO v2.0 — Client-side RU / EN i18n dictionary & live DOM translator.
  */
 (function () {
   const I18N = {
     ru: {
-      title: "SECTOR ZERO v1.0 — Выживание, 1000 крафтов, Монстры и Бартер",
-      brand: "SECTOR ZERO v1.0",
+      title: "SECTOR ZERO v2.0 — Выживание, 1000 крафтов, Монстры и Бартер",
+      brand: "SECTOR ZERO v2.0",
       pause: "Пауза",
       resume: "Продолжить",
       reset: "Сброс",
@@ -60,6 +60,7 @@
       saveBtn: "Сейв",
       forkBtn: "Форк",
       secSavedPoints: "Сохранённые точки",
+      secRumorEcology: "Экология слухов (Fidelity vs Дефицит)",
       beaconWord: "Маяк",
       purifierDone: "💧 Очиститель ✓",
       armoryDone: "🛡️ Арсенал ✓",
@@ -73,8 +74,8 @@
       voteAcquit: "✅ Оправдать",
     },
     en: {
-      title: "SECTOR ZERO v1.0 — Survival, 1000 Crafts, Monsters & Barter",
-      brand: "SECTOR ZERO v1.0",
+      title: "SECTOR ZERO v2.0 — Survival, 1000 Crafts, Monsters & Barter",
+      brand: "SECTOR ZERO v2.0",
       pause: "Pause",
       resume: "Resume",
       reset: "Reset",
@@ -129,6 +130,7 @@
       saveBtn: "Save",
       forkBtn: "Fork",
       secSavedPoints: "Saved Checkpoints",
+      secRumorEcology: "Rumor Ecology (Fidelity vs Scarcity)",
       beaconWord: "Beacon",
       purifierDone: "💧 Purifier ✓",
       armoryDone: "🛡️ Armory ✓",

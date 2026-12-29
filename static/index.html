@@ -3,18 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>SECTOR ZERO v1.0 — Выживание, 1000 крафтов, Монстры и Бартер</title>
-  <link rel="stylesheet" href="/static/style.css?v=1" />
+  <title>SECTOR ZERO v2.0 — Выживание, 1000 крафтов, Монстры и Бартер</title>
+  <link rel="stylesheet" href="/static/style.css?v=2" />
 </head>
 <body>
   <header class="topbar">
     <div class="brand">
       <span class="dot" id="ws-dot"></span>
-      <strong>SECTOR ZERO v1.0</strong>
+      <strong>SECTOR ZERO v2.0</strong>
       <span class="badge" id="timeline-badge">Ветка 1</span>
       <span class="badge phase" id="phase-badge">День 1 • Утро</span>
       <span class="badge" id="alive-badge" style="border-color:#22c55e;color:#86efac" title="Живые жители (смерть необратима!)">👥 6/6</span>
       <span class="badge" id="beacon-badge" style="border-color:#38bdf8;color:#7dd3fc">📡 Маяк 0%</span>
+      <span class="badge" id="quest-badge" style="border-color:#f59e0b;color:#fde68a">🎯 Квест</span>
       <span class="badge" id="purifier-badge" style="border-color:#0ea5e9;color:#7dd3fc" title="Проект «Водоочиститель»: очистка угля+ткани в 2 воды">💧 0%</span>
       <span class="badge" id="armory-badge" style="border-color:#a855f7;color:#d8b4fe" title="Проект «Арсенал шлюза»: -30% износа скафандров и +3 атаки">🛡️ 0%</span>
       <span class="badge" id="hope-badge" style="border-color:#22c55e;color:#86efac" title="Надежда бункера (Frostpunk)">🌟 60%</span>
@@ -244,8 +245,14 @@
           <div class="section-title">Граф доверия между жителями</div>
           <canvas id="trust-graph-canvas" width="320" height="225" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;margin-bottom:8px;"></canvas>
           <div class="section-title">Динамика ресурсов бункера</div>
-          <canvas id="resource-chart-canvas" width="320" height="185" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;"></canvas>
-          <div class="muted" style="font-size:10px;margin-top:4px;">🟢 Еда · 🔵 Вода · 🟠 Топливо · ⚪ Сырьё · 🟣 Товары</div>
+          <canvas id="resource-chart-canvas" width="320" height="160" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;"></canvas>
+          <div class="muted" style="font-size:10px;margin-top:4px;margin-bottom:8px;">🟢 Еда · 🔵 Вода · 🟠 Топливо · ⚪ Сырьё · 🟣 Товары</div>
+          <div class="section-title" style="display:flex;justify-content:space-between;align-items:center;">
+            <span data-i18n="secRumorEcology">Экология слухов (Fidelity vs Дефицит)</span>
+            <a href="/api/analytics/rumor_ecology/csv" download="rumor_ecology_hops.csv" class="btn small" style="padding:2px 6px;font-size:10px;">📥 CSV</a>
+          </div>
+          <canvas id="rumor-ecology-canvas" width="320" height="150" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;"></canvas>
+          <div id="rumor-ecology-stats" class="muted" style="font-size:10px;margin-top:4px;">🟢 Спокойная цепь (Null) · 🔴 Стресс/Дефицит · сбор данных…</div>
         </div>
 
         <!-- Вкладка: События -->
@@ -271,9 +278,9 @@
     </aside>
   </main>
 
-  <script src="/static/i18n.js?v=1"></script>
-  <script src="/static/sound_fx.js?v=1"></script>
-  <script src="/static/canvas_renderer.js?v=1"></script>
-  <script src="/static/app.js?v=1"></script>
+  <script src="/static/i18n.js?v=2"></script>
+  <script src="/static/sound_fx.js?v=2"></script>
+  <script src="/static/canvas_renderer.js?v=2"></script>
+  <script src="/static/app.js?v=2"></script>
 </body>
 </html>

@@ -580,6 +580,7 @@ function renderAnalytics(st) {
   if (!tab || !tab.classList.contains("active")) return;
   drawTrustGraph(st);
   drawResourceChart(st);
+  drawRumorEcologyChart(st);
 }
 
 function drawTrustGraph(st) {
@@ -699,6 +700,94 @@ function drawResourceChart(st) {
   ctx.fillText(`Д${hist[hist.length - 1].day}`, W - 26, H - 5);
 }
 
+function drawRumorEcologyChart(st) {
+  const c = document.getElementById("rumor-ecology-canvas");
+  const statsEl = document.getElementById("rumor-ecology-stats");
+  if (!c) return;
+  const ctx = c.getContext("2d");
+  const W = c.width, H = c.height;
+  ctx.clearRect(0, 0, W, H);
+  const eco = st.rumor_ecology;
+  if (!eco || !eco.total_retellings) {
+    ctx.fillStyle = "#64748b";
+    ctx.font = "11px Inter, sans-serif";
+    ctx.fillText("Ожидаем пересказы слухов (hop 1+)...", 48, H / 2);
+    if (statsEl) {
+      statsEl.textContent = "🟢 Calm (Null) · 🔴 Stressed · 0 hops logged";
+    }
+    return;
+  }
+
+  const padL = 30, padR = 14, padT = 14, padB = 22;
+  const pw = W - padL - padR, ph = H - padT - padB;
+  const tiers = ["abundant", "tight", "critical"];
+  const labels = ["Abundant", "Tight", "Critical"];
+
+  // Grid 0%..100%
+  ctx.strokeStyle = "rgba(148,163,184,0.14)";
+  ctx.lineWidth = 1;
+  for (let g = 0; g <= 4; g++) {
+    const y = padT + (ph * g) / 4;
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(W - padR, y);
+    ctx.stroke();
+    ctx.fillStyle = "#64748b";
+    ctx.font = "9px Inter, sans-serif";
+    ctx.fillText(`${Math.round(100 * (1 - g / 4))}%`, 2, y + 3);
+  }
+
+  const xs = tiers.map((_, i) => padL + (pw * i) / (tiers.length - 1));
+  labels.forEach((lb, i) => {
+    ctx.fillStyle = "#94a3b8";
+    ctx.font = "9px Inter, sans-serif";
+    ctx.fillText(lb, xs[i] - 16, H - 6);
+  });
+
+  function plotCurve(chainKey, color) {
+    const pts = [];
+    tiers.forEach((t, i) => {
+      const bucket = eco.by_scarcity && eco.by_scarcity[t] && eco.by_scarcity[t][chainKey];
+      if (bucket && bucket.n > 0 && bucket.avg_fidelity !== null) {
+        pts.push({ x: xs[i], y: padT + ph * (1 - bucket.avg_fidelity), val: bucket.avg_fidelity, n: bucket.n });
+      }
+    });
+    if (!pts.length) return;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2.2;
+    ctx.beginPath();
+    pts.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p.x, p.y);
+      else ctx.lineTo(p.x, p.y);
+    });
+    ctx.stroke();
+    pts.forEach((p) => {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = "#e2e8f0";
+      ctx.font = "9px Inter, sans-serif";
+      ctx.fillText(`${Math.round(p.val * 100)}%`, p.x - 10, p.y - 6);
+    });
+  }
+
+  plotCurve("calm_chain", "#22c55e");
+  plotCurve("stressed_chain", "#ef4444");
+
+  if (statsEl) {
+    const cFid = eco.calm_chain_overall && eco.calm_chain_overall.avg_fidelity !== null
+      ? `${Math.round(eco.calm_chain_overall.avg_fidelity * 100)}%` : "—";
+    const sFid = eco.stressed_chain_overall && eco.stressed_chain_overall.avg_fidelity !== null
+      ? `${Math.round(eco.stressed_chain_overall.avg_fidelity * 100)}%` : "—";
+    const div = eco.hop3_fidelity_divergence !== null
+      ? ` · Δhop3: ${eco.hop3_fidelity_divergence >= 0 ? "+" : ""}${Math.round(eco.hop3_fidelity_divergence * 100)}pp`
+      : "";
+    statsEl.textContent = `🟢 Calm: ${cFid} · 🔴 Stressed: ${sFid} · Hops: ${eco.total_retellings}${div}`;
+  }
+}
+
+
 // Клик по Пустоши для сброса аирдропа + смена скрытой черты
 const btnAirdropClick = document.getElementById("god-airdrop-click");
 if (btnAirdropClick) {
@@ -756,6 +845,26 @@ function renderBeaconAndOutcome(st) {
     const bw = window.SZ_I18N ? window.SZ_I18N.t("beaconWord") : "Маяк";
     bEl.textContent = `📡 ${bw} ${Math.round(st.beacon.progress || 0)}%`;
     bEl.title = `Этап ${(st.beacon.stage_idx || 0) + 1}/3: ${st.beacon.stage_name || ""}`;
+  }
+  const qEl = document.getElementById("quest-badge");
+  if (qEl) {
+    const isEn = st.lang === "en";
+    const aq = st.active_quest;
+    if (aq) {
+      const qName = isEn ? (aq.name_en || aq.name) : aq.name;
+      const qDesc = isEn ? (aq.desc_en || aq.desc || qName) : (aq.desc || qName);
+      const dayPref = isEn ? "D." : "Д.";
+      qEl.textContent = `🎯 ${qName} (${aq.progress || 0}/${aq.target} • ${dayPref}${aq.deadline_day})`;
+      qEl.title = qDesc;
+      qEl.style.borderColor = "#f59e0b";
+      qEl.style.color = "#fde68a";
+    } else if (Array.isArray(st.quests) && st.quests.length > 0) {
+      const doneCnt = st.quests.filter(x => x.status === "completed").length;
+      qEl.textContent = isEn ? `🎯 Quests: ${doneCnt}/${st.quests.length}` : `🎯 Квесты: ${doneCnt}/${st.quests.length}`;
+      qEl.title = isEn ? "All mandatory bunker quests resolved" : "Все обязательные квесты завершены";
+      qEl.style.borderColor = "#22c55e";
+      qEl.style.color = "#86efac";
+    }
   }
   const projs = st.bunker_projects || {};
   const pEl = document.getElementById("purifier-badge");
