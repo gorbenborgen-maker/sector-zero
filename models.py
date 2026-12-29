@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from i18n import get_lang, tr
 from typing import Any, Dict, List, Optional
 
 from config import SUIT_CRITICAL_INTEGRITY, SUIT_WORN_INTEGRITY
@@ -18,12 +19,12 @@ class Suit:
 
     def condition_label(self) -> str:
         if self.integrity <= 0.1:
-            return "СЛОМАН"
+            return tr("СЛОМАН", "BROKEN")
         if self.integrity < SUIT_CRITICAL_INTEGRITY:
-            return "КРИТИЧЕСКИЙ"
+            return tr("КРИТИЧЕСКИЙ", "CRITICAL")
         if self.integrity < SUIT_WORN_INTEGRITY:
-            return "ПОТЁРТЫЙ"
-        return "ОТЛИЧНЫЙ"
+            return tr("ПОТЁРТЫЙ", "WORN")
+        return tr("ОТЛИЧНЫЙ", "INTACT")
 
     def rad_protection(self) -> float:
         if self.integrity <= 0.1:
@@ -106,10 +107,13 @@ class Container:
         return f"{self.color}-{self.number}"
 
     def to_public_dict(self) -> Dict[str, Any]:
+        _c_en = {"Красный": "Red", "Синий": "Blue", "Зелёный": "Green", "Жёлтый": "Yellow"}
+        color_out = _c_en.get(self.color, self.color) if get_lang() == "en" else self.color
+        label_out = f"{color_out}-{self.number}" if get_lang() == "en" else self.label
         return {
             "id": self.id,
-            "label": self.label,
-            "color": self.color,
+            "label": label_out,
+            "color": color_out,
             "number": self.number,
             "poi_id": self.poi_id,
             "opened": self.opened,

@@ -560,5 +560,62 @@ class TestSectorZeroV2(unittest.TestCase):
         self.assertEqual(eng_loaded._next_hazard_day, 25)
 
 
+
+    def test_18_full_en_ru_bilingual_switch(self):
+        """When EN is selected, agent names/roles/suits/POIs/rooms and LLM filters/fallbacks are 100% English; RU stays Russian."""
+        import asyncio
+        import re
+        from i18n import set_lang
+        from llm_brain import is_wrong_language, contextual_line
+
+        import tempfile
+        from pathlib import Path
+        set_lang("en")
+        td = tempfile.TemporaryDirectory()
+        try:
+            db = SaveDatabase(Path(td.name) / "bilingual.db")
+            brain = LLMBrain()
+            eng = SectorZeroEngine(db, brain)
+
+            en_names = {a.name for a in eng.agents.values()}
+            self.assertEqual(en_names, {"Victor", "Fox", "Alice", "Cat", "Mark", "Thunder"})
+            for a in eng.agents.values():
+                self.assertFalse(re.search(r"[А-Яа-яЁё]", a.name), f"Cyrillic in EN name: {a.name}")
+                self.assertFalse(re.search(r"[А-Яа-яЁё]", a.role), f"Cyrillic in EN role: {a.role}")
+                self.assertFalse(re.search(r"[А-Яа-яЁё]", a.station_name), f"Cyrillic in EN station: {a.station_name}")
+
+            state = eng.get_client_state(full=True)
+            self.assertEqual(state["lang"], "en")
+            self.assertEqual(state["phase_label"], "Morning")
+            for room in state["map"]["rooms"]:
+                self.assertFalse(re.search(r"[А-Яа-яЁё]", room["name"]), f"Cyrillic in EN room: {room['name']}")
+            for suit in state["suits"]:
+                self.assertFalse(re.search(r"[А-Яа-яЁё]", suit["name"]), f"Cyrillic in EN suit: {suit['name']}")
+
+            # LLM language filter: EN accepts English and rejects Russian
+            self.assertFalse(is_wrong_language("Checking the generator before the storm hits."))
+            self.assertTrue(is_wrong_language("Проверяю генератор до начала бури."))
+
+            # Contextual fallback line in EN has zero Cyrillic
+            sample_agent = list(eng.agents.values())[0]
+            others = list(eng.agents.values())[1:]
+            line_en = contextual_line(sample_agent, others)
+            self.assertFalse(re.search(r"[А-Яа-яЁё]", line_en), f"Cyrillic in EN fallback: {line_en}")
+
+            # Switch live to RU and verify Russian names & filters restore cleanly
+            set_lang("ru")
+            eng.apply_language("ru")
+            ru_names = {a.name for a in eng.agents.values()}
+            self.assertEqual(ru_names, {"Виктор", "Лиса", "Алиса", "Кот", "Марк", "Гром"})
+            self.assertFalse(is_wrong_language("Проверяю генератор до начала бури."))
+            self.assertTrue(is_wrong_language("Checking the generator before the storm hits."))
+            line_ru = contextual_line(sample_agent, others)
+            self.assertTrue(re.search(r"[А-Яа-яЁё]", line_ru), f"Missing Cyrillic in RU fallback: {line_ru}")
+            db.close()
+        finally:
+            td.cleanup()
+            set_lang("ru")
+
+
 if __name__ == "__main__":
     unittest.main()

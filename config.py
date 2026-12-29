@@ -90,6 +90,26 @@ RESOURCE_LABELS = {
     "blueprint_scrap": "Чертежи",
     "goods": "Товары",
 }
+RESOURCE_LABELS_EN = {
+    "rations": "Rations",
+    "water": "Water",
+    "fuel": "Fuel",
+    "filters": "Filters",
+    "antirad": "Antirad",
+    "medkits": "Medkits",
+    "wood": "Wood",
+    "stone": "Stone",
+    "iron": "Iron",
+    "copper": "Copper",
+    "coal": "Coal",
+    "scrap": "Scrap",
+    "electronics": "Electronics",
+    "cloth": "Cloth",
+    "crystal": "Crystal",
+    "blueprint_scrap": "Blueprints",
+    "goods": "Goods",
+}
+
 
 # Базовая бартерная ценность ресурсов (для справедливого прямого обмена между агентами)
 BARTER_VALUES = {
@@ -146,22 +166,26 @@ COOK_RATIONS_COST = {"wood": 1, "coal": 1} # -> +1 сухой паёк (конс
 BUNKER_PROJECTS = {
     "water_purifier": {
         "name": "Водоочиститель",
+        "name_en": "Water Purifier",
         "icon": "💧",
         "need": {"iron": 4, "copper": 3, "coal": 3, "cloth": 2},
         "desc": "Позволяет очищать 1 Уголь + 1 Ткань в 2 чистой воды.",
+        "desc_en": "Purifies 1 Coal + 1 Cloth into 2 clean Water.",
     },
     "airlock_armory": {
         "name": "Арсенал шлюза",
+        "name_en": "Airlock Armory",
         "icon": "🛡️",
         "need": {"iron": 5, "stone": 4, "electronics": 3},
         "desc": "Снижает износ скафандров на 30% и даёт +3 к атаке всем жителям.",
+        "desc_en": "Cuts suit wear by 30% and grants +3 attack to all residents.",
     },
 }
 
 INITIAL_SUITS = [
-    {"id": "suit_1", "name": "Скафандр Альфа", "integrity": 100.0, "filter_charge": 100.0},
-    {"id": "suit_2", "name": "Скафандр Бета", "integrity": 86.0, "filter_charge": 92.0},
-    {"id": "suit_3", "name": "Скафандр Гамма", "integrity": 74.0, "filter_charge": 85.0},
+    {"id": "suit_1", "name": "Скафандр Альфа", "name_en": "Hazmat Suit Alpha", "integrity": 100.0, "filter_charge": 100.0},
+    {"id": "suit_2", "name": "Скафандр Бета", "name_en": "Hazmat Suit Beta", "integrity": 86.0, "filter_charge": 92.0},
+    {"id": "suit_3", "name": "Скафандр Гамма", "name_en": "Hazmat Suit Gamma", "integrity": 74.0, "filter_charge": 85.0},
 ]
 
 # === Балансная система поломки и ремонта скафандра ЗА РЕСУРСЫ ===
@@ -183,6 +207,7 @@ SUIT_OVERHAUL_RESTORE = 85.0
 BUILD_RECIPES = {
     "bed": {
         "name": "Кровать",
+        "name_en": "Bed",
         "icon": "🛏",
         "cost": {"wood": 2, "cloth": 2},
         "build_time": 4.2,
@@ -190,6 +215,7 @@ BUILD_RECIPES = {
     },
     "workbench": {
         "name": "Верстак",
+        "name_en": "Workbench",
         "icon": "🛠",
         "cost": {"wood": 3, "stone": 2},
         "build_time": 5.0,
@@ -197,6 +223,7 @@ BUILD_RECIPES = {
     },
     "locker": {
         "name": "Личный шкаф",
+        "name_en": "Personal Locker",
         "icon": "🗄",
         "cost": {"iron": 2, "wood": 1},
         "build_time": 3.5,
@@ -204,6 +231,7 @@ BUILD_RECIPES = {
     },
     "station": {
         "name": "Спец-станок",
+        "name_en": "Specialty Station",
         "icon": "⚙️",
         "cost": {"iron": 3, "electronics": 2, "stone": 2},
         "build_time": 6.5,
@@ -215,6 +243,7 @@ BUILD_RECIPES = {
 MONSTER_TEMPLATES = {
     "rad_rat": {
         "name": "Рад-крыса",
+        "name_en": "Rad-Rat",
         "tier": 1,
         "icon": "🐀",
         "color": "#a3e635",
@@ -228,6 +257,7 @@ MONSTER_TEMPLATES = {
     },
     "ghoul": {
         "name": "Дикий гуль",
+        "name_en": "Feral Ghoul",
         "tier": 2,
         "icon": "🧟",
         "color": "#f59e0b",
@@ -241,6 +271,7 @@ MONSTER_TEMPLATES = {
     },
     "golem": {
         "name": "Шлаковый голем",
+        "name_en": "Slag Golem",
         "tier": 3,
         "icon": "🗿",
         "color": "#fb7185",
@@ -254,6 +285,7 @@ MONSTER_TEMPLATES = {
     },
     "stalker_bot": {
         "name": "Киборг-охотник",
+        "name_en": "Hunter Cyborg",
         "tier": 4,
         "icon": "🤖",
         "color": "#ef4444",
@@ -305,8 +337,11 @@ AGENT_TEMPLATES = [
     {
         "id": "eng",
         "name": "Виктор",
+        "name_en": "Victor",
         "role": "Инженер",
+        "role_en": "Engineer",
         "station_name": "Токарный станок",
+        "station_name_en": "Lathe Bench",
         "private_room": "room_eng",
         "color": "#f59e0b",
         "hair": "#78350f",
@@ -321,13 +356,18 @@ AGENT_TEMPLATES = [
         "heal_mult": 1.0,
         "start_inventory": {"wood": 2, "iron": 2},
         "persona": "Прагматичный механик. Чинит генератор и скафандры, строит мастерскую и меняется металлом по бартеру.",
+        "persona_en": "Pragmatic mechanic. Fixes the generator and hazmat suits, builds his workshop, and barters metal.",
         "goal": "Обустроить мастерскую, открыть редкие чертежи и выменивать нужные детали у соседей.",
+        "goal_en": "Equip the workshop, unlock rare blueprints, and barter needed parts with neighbors.",
     },
     {
         "id": "stalker",
         "name": "Лиса",
+        "name_en": "Fox",
         "role": "Сталкер",
+        "role_en": "Stalker",
         "station_name": "Стенд снаряжения",
+        "station_name_en": "Gear Rack",
         "private_room": "room_stalker",
         "color": "#10b981",
         "hair": "#064e3b",
@@ -342,13 +382,18 @@ AGENT_TEMPLATES = [
         "heal_mult": 1.0,
         "start_inventory": {"cloth": 2, "wood": 1},
         "persona": "Быстрая охотница на монстров. Добывает редкое сырьё и обрывки чертежей в Пустоши, торгуется бартером жёстко.",
+        "persona_en": "Fast wasteland hunter. Scavenges rare materials and blueprint scraps outside and drives a hard barter.",
         "goal": "Охотиться на мобов ради чертежей, чинить скафандр ресурсами и выгодно меняться.",
+        "goal_en": "Hunt wasteland monsters for blueprints, maintain suits, and strike profitable barter deals.",
     },
     {
         "id": "medic",
         "name": "Алиса",
+        "name_en": "Alice",
         "role": "Медик",
+        "role_en": "Medic",
         "station_name": "Био-синтезатор",
+        "station_name_en": "Bio-Synthesizer",
         "private_room": "room_medic",
         "color": "#38bdf8",
         "hair": "#0c4a6e",
@@ -364,13 +409,18 @@ AGENT_TEMPLATES = [
         "start_inventory": {"cloth": 2, "water": 1},
         "start_stash": {"antirad": 1},
         "persona": "Спокойная и расчётливая. Меняет медикаменты и ткань на дерево и железо для своей комнаты.",
+        "persona_en": "Calm and calculating. Trades medicine and cloth for wood and iron to furnish her quarters.",
         "goal": "Построить био-синтезатор, собирать хим-рецепты и обеспечивать бункер лекарствами.",
+        "goal_en": "Build the Bio-Synthesizer, collect chemical blueprints, and keep the bunker supplied with meds.",
     },
     {
         "id": "hacker",
         "name": "Кот",
+        "name_en": "Cat",
         "role": "Хакер",
+        "role_en": "Hacker",
         "station_name": "Крипто-сервер",
+        "station_name_en": "Crypto Server",
         "private_room": "room_hacker",
         "color": "#a78bfa",
         "hair": "#3b0764",
@@ -385,13 +435,18 @@ AGENT_TEMPLATES = [
         "heal_mult": 1.0,
         "start_inventory": {"electronics": 1, "copper": 2},
         "persona": "Ироничный технарь. Выменивает коды контейнеров и электронику на стройматериалы и еду.",
+        "persona_en": "Sarcastic techie. Trades military container codes and electronics for building supplies and rations.",
         "goal": "Собрать крипто-сервер, изучить максимум из 1000 рецептов и не рисковать под бурей зря.",
+        "goal_en": "Assemble the Crypto Server, master crafting recipes, and avoid reckless storm runs.",
     },
     {
         "id": "quartermaster",
         "name": "Марк",
+        "name_en": "Mark",
         "role": "Интендант",
+        "role_en": "Quartermaster",
         "station_name": "Авто-фасовщик",
+        "station_name_en": "Auto-Packer",
         "private_room": "room_qm",
         "color": "#fb7185",
         "hair": "#4c0519",
@@ -406,13 +461,18 @@ AGENT_TEMPLATES = [
         "heal_mult": 1.0,
         "start_inventory": {"wood": 2, "stone": 2},
         "persona": "Педантичный учётчик. Обожает честный бартер, следит за раздатчиком еды/воды и ловит воров.",
+        "persona_en": "Meticulous supply clerk. Enforces fair barter, watches the food/water dispenser, and hunts thieves.",
         "goal": "Обустроить свою зону, координировать бартер и держать запасы бункера под контролем.",
+        "goal_en": "Furnish his quarters, coordinate fair barter, and keep bunker supplies under strict control.",
     },
     {
         "id": "guard",
         "name": "Гром",
+        "name_en": "Thunder",
         "role": "Охранник",
+        "role_en": "Guard",
         "station_name": "Оружейный пресс",
+        "station_name_en": "Ammo Press",
         "private_room": "room_guard",
         "color": "#ef4444",
         "hair": "#450a0a",
@@ -427,7 +487,9 @@ AGENT_TEMPLATES = [
         "heal_mult": 1.0,
         "start_inventory": {"iron": 2, "wood": 1},
         "persona": "Жёсткий боец. Выходит на охоту за големами и киборгами ради чертежей и редкого металла.",
+        "persona_en": "Tough fighter. Hunts golems and cyborgs for blueprints and rare alloys.",
         "goal": "Скрафтить мощное оружие и броню, защищать бункер и менять трофеи с монстров по бартеру.",
+        "goal_en": "Craft heavy weapons and armor, defend the bunker, and barter monster trophies.",
     },
 ]
 
@@ -500,3 +562,18 @@ MANDATORY_QUESTS = [
         "target": 100,
     },
 ]
+
+
+def get_resource_label(key: str, lang: str | None = None) -> str:
+    from i18n import get_lang
+    use_en = (lang or get_lang()) == "en"
+    if use_en:
+        return RESOURCE_LABELS_EN.get(key, key)
+    return RESOURCE_LABELS.get(key, key)
+
+
+def get_build_name(key: str, lang: str | None = None) -> str:
+    from i18n import get_lang
+    use_en = (lang or get_lang()) == "en"
+    rec = BUILD_RECIPES.get(key, {})
+    return rec.get("name_en", rec.get("name", key)) if use_en else rec.get("name", key)

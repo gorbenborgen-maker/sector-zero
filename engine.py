@@ -53,6 +53,7 @@ from config import (
     REPAIR_AMOUNT,
     RESOURCE_KEYS,
     RESOURCE_LABELS,
+    get_resource_label,
     STARVATION_HP_LOSS,
     STORM_RAD_MULTIPLIER,
     SUIT_WEAR_PER_SEC_NORMAL,
@@ -64,9 +65,9 @@ from crafting_catalog import CRAFTING_CATALOG, DEFAULT_UNLOCKED_IDS
 from economy import EconomyLedger, generate_initial_containers
 from llm_brain import LLMBrain, is_repetitive
 from logger_io import SimFileLogger
-from map_data import INITIAL_POIS, ROOM_BY_ID, WorldMap
+from map_data import INITIAL_POIS, ROOM_BY_ID, WorldMap, get_door_name, get_room_name
 from god_director import GodDirector
-from i18n import get_lang
+from i18n import get_lang, tr
 from models import AgentState, Container, CorpseLoot, GroundDrop, Monster, Rumor, Suit
 from pathfinding import astar
 from save_db import SaveDatabase
@@ -79,18 +80,25 @@ PHASE_LABELS = {
     "night": "Ночь",
 }
 
+PHASE_LABELS_EN = {
+    "morning": "Morning",
+    "day": "Day",
+    "evening": "Evening",
+    "night": "Night",
+}
+
 BEACON_STAGES = [
-    {"stage": 1, "name": "Каркас и антенна", "need": {"iron": 5, "copper": 3, "wood": 4}},
-    {"stage": 2, "name": "Энергоядро", "need": {"electronics": 4, "coal": 4, "scrap": 5}},
-    {"stage": 3, "name": "Квантовый передатчик", "need": {"crystal": 3, "electronics": 3, "goods": 4}},
+    {"stage": 1, "name": "Каркас и антенна", "name_en": "Frame & Antenna", "need": {"iron": 5, "copper": 3, "wood": 4}},
+    {"stage": 2, "name": "Энергоядро", "name_en": "Power Core", "need": {"electronics": 4, "coal": 4, "scrap": 5}},
+    {"stage": 3, "name": "Квантовый передатчик", "name_en": "Quantum Transmitter", "need": {"crystal": 3, "electronics": 3, "goods": 4}},
 ]
 
 BUNKER_LAWS: Dict[str, Dict[str, str]] = {
-    "work_for_food": {"name": "Трудовая повинность", "desc": "Без добычи/крафта — нет доступа к еде."},
-    "beacon_priority": {"name": "Приоритет Радиомаяка", "desc": "Сборка Радиомаяка важнее личного комфорта."},
-    "curfew": {"name": "Комендантский час", "desc": "Ночью все жители обязаны спать в своих комнатах."},
-    "suit_first": {"name": "Сначала скафандры", "desc": "Ремонт скафандров получает высший приоритет."},
-    "open_barter": {"name": "Свободный бартер", "desc": "Поощряет обмен ресурсами и поднимает Надежду."},
+    "work_for_food": {"name": "Трудовая повинность", "name_en": "Work for Food", "desc": "Без добычи/крафта — нет доступа к еде.", "desc_en": "No scavenging/crafting means no ration access."},
+    "beacon_priority": {"name": "Приоритет Радиомаяка", "name_en": "Beacon Priority", "desc": "Сборка Радиомаяка важнее личного комфорта.", "desc_en": "Evacuation Beacon assembly takes priority over comfort."},
+    "curfew": {"name": "Комендантский час", "name_en": "Night Curfew", "desc": "Ночью все жители обязаны спать в своих комнатах.", "desc_en": "Residents must sleep in their private rooms at night."},
+    "suit_first": {"name": "Сначала скафандры", "name_en": "Suits First", "desc": "Ремонт скафандров получает высший приоритет.", "desc_en": "Hazmat suit repair gets top priority."},
+    "open_barter": {"name": "Свободный бартер", "name_en": "Open Barter", "desc": "Поощряет обмен ресурсами и поднимает Надежду.", "desc_en": "Encourages resource trading and boosts Hope."},
 }
 
 
@@ -194,8 +202,45 @@ class SectorZeroEngine:
     def phase(self) -> str:
         return PHASE_ORDER[self.phase_idx]
 
+    def _phase_label(self) -> str:
+        return (PHASE_LABELS_EN if get_lang() == 'en' else PHASE_LABELS)[self.phase]
+
     def set_broadcast_callback(self, cb: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
         self._broadcast_cb = cb
+
+    def apply_language(self, lang: Optional[str] = None) -> None:
+        """Обновляет имена агентов, роли, станки, скафандры, комнаты, двери, монстров и проекты под активный язык (RU / EN)."""
+        use_en = (lang or get_lang()) == "en"
+        tpl_by_id = {t["id"]: t for t in AGENT_TEMPLATES}
+        for aid, a in self.agents.items():
+            tpl = tpl_by_id.get(aid)
+            if tpl:
+                a.name = tpl.get("name_en", tpl["name"]) if use_en else tpl["name"]
+                a.role = tpl.get("role_en", tpl["role"]) if use_en else tpl["role"]
+                a.station_name = tpl.get("station_name_en", tpl["station_name"]) if use_en else tpl["station_name"]
+                a.persona = tpl.get("persona_en", tpl["persona"]) if use_en else tpl["persona"]
+                a.goal = tpl.get("goal_en", tpl["goal"]) if use_en else tpl["goal"]
+        suit_by_id = {s["id"]: s for s in INITIAL_SUITS}
+        for sid, s in self.suits.items():
+            stpl = suit_by_id.get(sid)
+            if stpl:
+                s.name = stpl.get("name_en", stpl["name"]) if use_en else stpl["name"]
+        for pid, pdata in self.pois.items():
+            pdata["name"] = get_room_name(pid, "en" if use_en else "ru")
+        for did, d in self.world.doors.items():
+            d.name = get_door_name(did, "en" if use_en else "ru")
+        for mob in self.monsters.values():
+            mtpl = MONSTER_TEMPLATES.get(mob.kind)
+            if mtpl:
+                mob.name = mtpl.get("name_en", mtpl["name"]) if use_en else mtpl["name"]
+        for pid, proj in self.bunker_projects.items():
+            ptpl = BUNKER_PROJECTS.get(pid)
+            if ptpl:
+                proj["name"] = ptpl.get("name_en", ptpl["name"]) if use_en else ptpl["name"]
+                proj["desc"] = ptpl.get("desc_en", ptpl["desc"]) if use_en else ptpl["desc"]
+        if self.agents:
+            self._update_beliefs()
+
 
     def _is_airlock_jammed(self) -> bool:
         d_in = self.world.doors.get("door_airlock_in")
@@ -217,7 +262,7 @@ class SectorZeroEngine:
         m = Monster(
             id=mid,
             kind=kind,
-            name=tpl["name"],
+            name=tpl.get("name_en", tpl["name"]) if get_lang() == "en" else tpl["name"],
             tier=tpl["tier"],
             icon=tpl["icon"],
             color=tpl["color"],
@@ -352,15 +397,24 @@ class SectorZeroEngine:
         self.ledger.snapshot_initial_total(self.agents, self.pois, self.containers)
         self.conservation_ok, self.conservation_diffs = self.ledger.verify_conservation(self.agents, self.pois, self.containers, corpses=self.corpses, ground_drops=self.ground_drops)
 
-        self.db.ensure_timeline(self.timeline_id, f"Основная ветка ({self.timeline_id})", self.day, self.phase)
-        self._emit_event("system", "Система", "common", "Запуск SECTOR ZERO v2: 1000 рецептов (20 на старте), добыча сырья, монстры с чертежами, бартер и ремонт скафандра за ресурсы.")
-        self.save_checkpoint("Старт симуляции")
+        self.apply_language(get_lang())
+        self.db.ensure_timeline(self.timeline_id, tr(f"Основная ветка ({self.timeline_id})", f"Main Timeline ({self.timeline_id})"), self.day, self.phase)
+        self._emit_event(
+            "system",
+            tr("Система", "System"),
+            "common",
+            tr(
+                "Запуск SECTOR ZERO v2: 1000 рецептов (20 на старте), добыча сырья, монстры с чертежами, бартер и ремонт скафандра за ресурсы.",
+                "SECTOR ZERO v2 started: 1000 recipes (20 unlocked), wasteland scavenging, monsters with blueprints, direct barter, and suit repairs.",
+            ),
+        )
+        self.save_checkpoint(tr("Старт симуляции", "Simulation Start"))
 
     def _emit_event(self, kind: str, actor: str, room: str, text: str) -> None:
-        rname = (ROOM_BY_ID[room].name if room in ROOM_BY_ID else 'Пустошь') if room in ROOM_BY_ID else room
+        rname = get_room_name(room) if (room in ROOM_BY_ID or room == 'wasteland') else room
         item = {
             "day": self.day,
-            "phase": PHASE_LABELS[self.phase],
+            "phase": self._phase_label(),
             "kind": kind,
             "actor": actor,
             "room": rname,
@@ -372,7 +426,7 @@ class SectorZeroEngine:
             self.event_feed = self.event_feed[-120:]
         self.db.log_event(self.timeline_id, self.day, self.phase, kind, actor, room, text)
         if kind in ("action", "deception", "danger"):
-            self.logger.log_barter_or_craft(self.day, PHASE_LABELS[self.phase], kind, actor, text)
+            self.logger.log_barter_or_craft(self.day, self._phase_label(), kind, actor, text)
 
     def _emit_chat(self, agent: AgentState, text: str, target_name: str = "", kind: str = "say") -> None:
         clean = sanitize_text(text, 200)
@@ -381,10 +435,10 @@ class SectorZeroEngine:
         agent.recent_lines.append(clean)
         if len(agent.recent_lines) > 8:
             agent.recent_lines = agent.recent_lines[-8:]
-        rname = (ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь') if agent.room in ROOM_BY_ID else agent.room
+        rname = get_room_name(agent.room)
         entry = {
             "day": self.day,
-            "phase": PHASE_LABELS[self.phase],
+            "phase": self._phase_label(),
             "agent_id": agent.id,
             "name": agent.name,
             "role": agent.role,
@@ -399,7 +453,7 @@ class SectorZeroEngine:
         if len(self.chat_feed) > 100:
             self.chat_feed = self.chat_feed[-100:]
         self.db.log_event(self.timeline_id, self.day, self.phase, "speech", agent.name, agent.room, clean)
-        self.logger.log_dialog(self.day, PHASE_LABELS[self.phase], agent.name, rname, clean, target=target_name)
+        self.logger.log_dialog(self.day, self._phase_label(), agent.name, rname, clean, target=target_name)
 
     def _spawn_bg(self, coro: Awaitable[Any]) -> None:
         try:
@@ -466,7 +520,7 @@ class SectorZeroEngine:
         if emergency_mode:
             self._emit_event("danger", agent.name, "airlock", f"Аварийная вылазка: надел(а) повреждённый {s.name} ({int(s.integrity)}%) ради ресурсов!")
         else:
-            self._emit_event("action", agent.name, "airlock", f"Надел(а) {s.name} (прочность {int(s.integrity)}%).")
+            self._emit_event("action", agent.name, "airlock", tr(f"Надел(а) {s.name} (прочность {int(s.integrity)}%).", f"Equipped {s.name} ({int(s.integrity)}% integrity)."))
         return s
 
     def _drop_suit(self, agent: AgentState) -> None:
@@ -487,7 +541,7 @@ class SectorZeroEngine:
                 agent.inventory[bk] = 0
                 del agent.inventory[bk]
                 self.ledger.storage[bk] = self.ledger.storage.get(bk, 0) + qty
-                deposited.append(f"{RESOURCE_LABELS.get(bk, bk)}×{qty}")
+                deposited.append(f"{get_resource_label(bk)}×{qty}")
         # Не-крысы сдают излишки еды/воды/угля (>1 шт.) и критического сырья (wood/iron/cloth при дефиците <4 на складе)
         if agent.hidden_trait != "hoarder":
             for fk in ("rations", "water", "coal"):
@@ -496,21 +550,21 @@ class SectorZeroEngine:
                     give = qty - 1
                     agent.inventory[fk] = 1
                     self.ledger.storage[fk] = self.ledger.storage.get(fk, 0) + give
-                    deposited.append(f"{RESOURCE_LABELS.get(fk, fk)}×{give}")
+                    deposited.append(f"{get_resource_label(fk)}×{give}")
             for mk in ("wood", "iron", "cloth"):
                 qty = agent.inventory.get(mk, 0)
                 if qty > 1 and self.ledger.storage.get(mk, 0) < 4:
                     give = qty - 1
                     agent.inventory[mk] = 1
                     self.ledger.storage[mk] = self.ledger.storage.get(mk, 0) + give
-                    deposited.append(f"{RESOURCE_LABELS.get(mk, mk)}×{give}")
+                    deposited.append(f"{get_resource_label(mk)}×{give}")
         if deposited:
-            self._emit_event("action", agent.name, "airlock", f"Сдал(а) на общий склад: {', '.join(deposited)}.")
+            self._emit_event("action", agent.name, "airlock", tr(f"Сдал(а) на общий склад: {', '.join(deposited)}.", f"Deposited to bunker storage: {', '.join(deposited)}."))
         # Если питание отключалось из-за пустого бака, а топливо/уголь доставили — перезапускаем генератор!
         if not self.power_on and self.blackout_timer <= 0 and self.generator_integrity > 10:
             if self.ledger.consume_from_storage(self.day, "fuel", 1, "Аварийный запуск генератора") >= 1 or self.ledger.consume_from_storage(self.day, "coal", 2, "Аварийный запуск генератора углём") >= 2:
                 self.power_on = True
-                self._emit_event("action", agent.name, "generator", "Запустил(а) генератор доставленным топливом — свет восстановлен!")
+                self._emit_event("action", agent.name, "generator", tr("Запустил(а) генератор доставленным топливом — свет восстановлен!", "Restarted the generator with delivered fuel — power restored!"))
 
     def _start_work(self, agent: AgentState, kind: str, label: str, icon: str, duration: float) -> None:
         agent.work_kind = kind
@@ -561,9 +615,9 @@ class SectorZeroEngine:
                     agent.stress = min(100.0, agent.stress + 20.0)
                     self._add_mood_mod(agent, "poisoned", "Отравленный паёк!", -20)
                     self._adjust_hope_discontent(-8.0, 14.0)
-                    self._add_fx(agent.x, agent.y, "☠️ Отравлен!", "#ef4444")
+                    self._add_fx(agent.x, agent.y, tr("☠️ Отравлен!", "☠️ Poisoned!"), "#ef4444")
                     self._add_sound("alarm")
-                    self._emit_event("danger", agent.name, "common", f"☠️ {agent.name} отравился(ась) пайком из раздатчика! (-18 HP, +20 стресса)")
+                    self._emit_event("danger", agent.name, "common", tr(f"☠️ {agent.name} отравился(ась) пайком из раздатчика! (-18 HP, +20 стресса)", f"☠️ {agent.name} was poisoned by a ration from the dispenser! (-18 HP, +20 stress)"))
                     self._emit_chat(agent, "Кха-кха... Паёк из раздатчика отравлен! Кто-то подсыпал дрянь!", kind="panic")
                     self.pending_incident = {
                         "kind": "poison",
@@ -606,19 +660,19 @@ class SectorZeroEngine:
                 self.generator_integrity = min(100.0, self.generator_integrity + REPAIR_AMOUNT)
                 if self.blackout_timer <= 0:
                     self.power_on = True
-                self._emit_event("action", agent.name, "generator", f"Починил(а) генератор (теперь {int(self.generator_integrity)}%).")
+                self._emit_event("action", agent.name, "generator", tr(f"Починил(а) генератор (теперь {int(self.generator_integrity)}%).", f"Repaired generator (now {int(self.generator_integrity)}%)."))
         elif kind == "medbay":
             if agent.radiation >= 30 and self.ledger.consume_from_storage(self.day, "antirad", 1, f"Лечение {agent.name}") > 0:
                 agent.radiation = max(0.0, agent.radiation - ANTIRAD_VALUE * agent.heal_mult)
-                self._emit_event("action", agent.name, "medbay", "Принял(а) антирад в Медблоке.")
+                self._emit_event("action", agent.name, "medbay", tr("Принял(а) антирад в Медблоке.", "Took antirad in Medbay."))
             elif agent.hp < 75 and self.ledger.consume_from_storage(self.day, "medkits", 1, f"Аптечка {agent.name}") > 0:
                 agent.hp = min(100.0, agent.hp + MEDKIT_VALUE * agent.heal_mult)
-                self._emit_event("action", agent.name, "medbay", "Подлечился(ась) аптечкой в Медблоке.")
+                self._emit_event("action", agent.name, "medbay", tr("Подлечился(ась) аптечкой в Медблоке.", "Used a medkit in Medbay."))
             elif agent.radiation > 20.0:
                 agent.radiation = max(18.0, agent.radiation - 7.0 * agent.heal_mult)
                 if agent.hp < 72.0:
                     agent.hp = min(72.0, agent.hp + 3.5)
-                self._emit_event("action", agent.name, "medbay", "Прошёл(ла) базовую дезактивацию в Медблоке (без антирада).")
+                self._emit_event("action", agent.name, "medbay", tr("Прошёл(ла) базовую дезактивацию в Медблоке (без антирада).", "Completed basic decontamination in Medbay (no antirad)."))
             else:
                 if agent.hp < 72.0:
                     agent.hp = min(72.0, agent.hp + 4.0)
@@ -635,8 +689,8 @@ class SectorZeroEngine:
                         break
                 taken = self.ledger.scavenge_poi(agent, poi, max_items=3, preferred=need)
                 if taken:
-                    desc = ", ".join(f"{RESOURCE_LABELS.get(k, k)}×{v}" for k, v in taken.items())
-                    self._emit_event("action", agent.name, pid, f"Добыл(а) в «{poi['name']}»: {desc}.")
+                    desc = ", ".join(f"{get_resource_label(k)}×{v}" for k, v in taken.items())
+                    self._emit_event("action", agent.name, pid, tr(f"Добыл(а) в «{poi['name']}»: {desc}.", f"Scavenged at {poi['name']}: {desc}."))
                 if pid == "poi_military":
                     for cid, code in list(agent.known_codes.items()):
                         c = self.containers.get(cid)
@@ -657,7 +711,7 @@ class SectorZeroEngine:
                     ok, msg = self.ledger.execute_barter(self.day, agent, other, g_res, g_qty, w_res, w_qty)
                     if ok:
                         self._emit_event("action", agent.name, agent.room, msg)
-                        self._add_fx(agent.x, agent.y, "🤝 Бартер", "#a78bfa")
+                        self._add_fx(agent.x, agent.y, tr("🤝 Бартер", "🤝 Barter"), "#a78bfa")
                         self._add_sound("chime")
                         cd = 9.0 if "open_barter" in self.active_laws else 18.0
                         self._barter_cooldowns[agent.id] = cd
@@ -687,7 +741,7 @@ class SectorZeroEngine:
             if needed.get(res, 0) > 0 and self.ledger.consume_from_agent(agent, res, 1, allow_stash=False) > 0:
                 self.beacon["delivered"][res] = self.beacon["delivered"].get(res, 0) + 1
                 self._add_sound("chime")
-                self._add_fx(agent.x, agent.y, f"📡 Маяк ({RESOURCE_LABELS.get(res, res)})", "#38bdf8")
+                self._add_fx(agent.x, agent.y, tr(f"📡 Маяк ({get_resource_label(res)})", f"📡 Beacon ({res})"), "#38bdf8")
                 self._adjust_hope_discontent(5.0, -4.0)
                 sidx = self.beacon["stage_idx"]
                 req = BEACON_STAGES[sidx]["need"]
@@ -695,13 +749,13 @@ class SectorZeroEngine:
                 if stage_done:
                     stage_name = BEACON_STAGES[sidx]["name"]
                     self._add_milestone("beacon", f"Радиомаяк: Этап {sidx + 1}/3 готов!", f"Завершён этап «{stage_name}».")
-                    self._emit_event("god", "Радиомаяк", "common", f"📡 Завершён этап {sidx + 1}/3 Радиомаяка («{stage_name}»)!")
+                    self._emit_event("god", tr("Радиомаяк", "Beacon"), "common", tr(f"📡 Завершён этап {sidx + 1}/3 Радиомаяка («{stage_name}»)!", f"📡 Completed Beacon Stage {sidx + 1}/3 ({stage_name})!"))
                     if sidx + 1 >= len(BEACON_STAGES):
                         self.beacon["progress"] = 100.0
                         self.beacon["completed"] = True
                         self.game_outcome = "victory"
                         self._add_milestone("victory", f"ПОБЕДА! День {self.day}", "Радиомаяк эвакуации запущен — сигнал спасения отправлен!")
-                        self._emit_event("god", "Радиомаяк", "common", f"🏆 СИГНАЛ ЭВАКУАЦИИ ОТПРАВЛЕН! Бункер спасён на День {self.day}!")
+                        self._emit_event("god", tr("Радиомаяк", "Beacon"), "common", tr(f"🏆 СИГНАЛ ЭВАКУАЦИИ ОТПРАВЛЕН! Бункер спасён на День {self.day}!", f"🏆 EVACUATION SIGNAL SENT! Bunker rescued on Day {self.day}!"))
                     else:
                         self.beacon["stage_idx"] = sidx + 1
                         self.beacon["delivered"] = {k: 0 for k in BEACON_STAGES[sidx + 1]["need"]}
@@ -712,7 +766,7 @@ class SectorZeroEngine:
                     self.beacon["progress"] = round(((sidx + tot_del / max(1, tot_req)) / len(BEACON_STAGES)) * 100.0, 1)
         elif kind == "calm_down":
             agent.stress = max(0.0, agent.stress - 30.0)
-            self._emit_event("action", agent.name, agent.room, f"{agent.name} перевёл(а) дыхание и успокоился(ась).")
+            self._emit_event("action", agent.name, agent.room, tr(f"{agent.name} перевёл(а) дыхание и успокоился(ась).", f"{agent.name} caught their breath and calmed down."))
             agent.mental_break = ""
         elif kind == "break_binge":
             eaten = self.ledger.consume_from_storage(self.day, "rations", 2, f"Нервный срыв (обжорство): {agent.name}")
@@ -744,7 +798,7 @@ class SectorZeroEngine:
             agent.mental_break = ""
             self._add_mood_mod(agent, "catatonic", "Вышел(ла) из ступора", -5)
             self._add_fx(agent.x, agent.y, "😶 Очнулся", "#94a3b8")
-            self._emit_event("action", agent.name, agent.room, f"{agent.name} вышел(ла) из кататонического ступора.")
+            self._emit_event("action", agent.name, agent.room, tr(f"{agent.name} вышел(ла) из кататонического ступора.", f"{agent.name} snapped out of catatonic shock."))
         elif kind.startswith("loot_corpse:"):
             cid = kind.split(":", 1)[1]
             cp = self.corpses.get(cid)
@@ -754,7 +808,7 @@ class SectorZeroEngine:
                     if qty > 0:
                         agent.inventory[res] = agent.inventory.get(res, 0) + qty
                         cp.loot[res] = 0
-                        taken_parts.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+                        taken_parts.append(f"{get_resource_label(res)}×{qty}")
                 del self.corpses[cid]
                 if taken_parts:
                     self._emit_event("action", agent.name, agent.room, f"{agent.name} забрал(а) вещи с тела {cp.name}: {', '.join(taken_parts)}.")
@@ -765,8 +819,8 @@ class SectorZeroEngine:
                 if self.room_leaks[rid] <= 0.1:
                     del self.room_leaks[rid]
                 rname = ROOM_BY_ID[rid].name if rid in ROOM_BY_ID else rid
-                self._emit_event("action", agent.name, rid, f"☢️ {agent.name} загерметизировал(а) утечку радиации в отсеке «{rname}»!")
-                self._add_fx(agent.x, agent.y, "☢️ Утечка устранена!", "#22c55e")
+                self._emit_event("action", agent.name, rid, tr(f"☢️ {agent.name} загерметизировал(а) утечку радиации в отсеке «{rname}»!", f"☢️ {agent.name} sealed the radiation leak in {rname}!"))
+                self._add_fx(agent.x, agent.y, tr("☢️ Утечка устранена!", "☢️ Leak Sealed!"), "#22c55e")
                 self._adjust_hope_discontent(2.5, -2.0)
 
         elif kind == "purify_water":
@@ -776,14 +830,14 @@ class SectorZeroEngine:
                 self.quest_stats["water_purified"] = self.quest_stats.get("water_purified", 0) + 1
                 self._eat_and_drink_from_inv(agent)
                 self._emit_event("action", agent.name, agent.room, msg)
-                self._add_fx(agent.x, agent.y, "+💧 Вода", "#38bdf8")
+                self._add_fx(agent.x, agent.y, tr("+💧 Вода", "+💧 Water"), "#38bdf8")
 
         elif kind == "cook_rations":
             ok, msg = self.ledger.cook_rations(self.day, agent)
             if ok:
                 self._eat_and_drink_from_inv(agent)
                 self._emit_event("action", agent.name, agent.room, msg)
-                self._add_fx(agent.x, agent.y, "+🥫 Паёк", "#f59e0b")
+                self._add_fx(agent.x, agent.y, tr("+🥫 Паёк", "+🥫 Ration"), "#f59e0b")
 
         elif kind.startswith("project:"):
             parts = kind.split(":")
@@ -800,14 +854,14 @@ class SectorZeroEngine:
                         tot_del = sum(min(pdef["need"][k], proj["delivered"].get(k, 0)) for k in pdef["need"])
                         proj["progress"] = round((tot_del / max(1, tot_req)) * 100.0, 1)
                         self._add_sound("craft")
-                        self._add_fx(agent.x, agent.y, f"{pdef['icon']} {pdef['name']} {int(proj['progress'])}%", "#38bdf8")
-                        self._emit_event("action", agent.name, "common", f"{agent.name} внёс(ла) {RESOURCE_LABELS.get(res, res)} в проект «{pdef['name']}» ({int(proj['progress'])}%).")
+                        self._add_fx(agent.x, agent.y, f"{pdef['icon']} {proj['name']} {int(proj['progress'])}%", "#38bdf8")
+                        self._emit_event("action", agent.name, "common", tr(f"{agent.name} внёс(ла) {get_resource_label(res)} в проект «{proj['name']}» ({int(proj['progress'])}%).", f"{agent.name} contributed {get_resource_label(res)} to {proj['name']} ({int(proj['progress'])}%)."))
                         self._adjust_hope_discontent(3.0, -2.5)
                         if all(proj["delivered"].get(k, 0) >= v for k, v in pdef["need"].items()):
                             proj["completed"] = True
                             proj["progress"] = 100.0
-                            self._add_milestone("project", f"Проект готов: {pdef['name']}!", pdef["desc"])
-                            self._emit_event("god", "Бункер", "common", f"🎉 Завершён проект «{pdef['name']}»! {pdef['desc']}")
+                            self._add_milestone("project", f"Проект готов: {proj['name']}!", pdef["desc"])
+                            self._emit_event("god", tr("Бункер", "Bunker"), "common", tr(f"🎉 Завершён проект «{proj['name']}»! {proj['desc']}", f"🎉 Project completed: {proj['name']}! {proj['desc']}"))
                             self._adjust_hope_discontent(10.0, -8.0)
 
         elif kind.startswith("scarcity_clash:"):
@@ -830,7 +884,7 @@ class SectorZeroEngine:
                     agent.stress = min(100.0, agent.stress + 12.0)
                     victim.stress = min(100.0, victim.stress + 18.0)
                     self._add_sound("hit")
-                    rlbl = RESOURCE_LABELS.get(stolen_res, stolen_res)
+                    rlbl = get_resource_label(stolen_res)
                     self._add_fx(victim.x, victim.y, f"💢 Отобрал {rlbl}!", "#ef4444")
                     self._emit_event("danger", agent.name, agent.room, f"💢 Борьба за ресурсы! Голодный {agent.name} силой отобрал(а) {rlbl}×1 у {victim.name}!")
                     self._emit_chat(victim, f"{agent.name} отнял(а) у меня {rlbl}! Склад пуст — созывайте Совет!", kind="panic")
@@ -845,7 +899,7 @@ class SectorZeroEngine:
                 for res, qty in gd.loot.items():
                     if qty > 0:
                         agent.inventory[res] = agent.inventory.get(res, 0) + qty
-                        parts.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+                        parts.append(f"{get_resource_label(res)}×{qty}")
                 if gd.special == "pistol":
                     agent.weapon_bonus = max(agent.weapon_bonus, 8)
                     agent.equipped_weapon = "Боевой пистолет (Аирдроп)"
@@ -867,7 +921,7 @@ class SectorZeroEngine:
                         self._emit_chat(agent, f"Ребята, я нашёл(ла) флешку! {suspect.name} — скрытый {suspect.hidden_trait}!", kind="panic")
                     else:
                         parts.append("Флешка с компроматом (чистая)")
-                self._emit_event("action", agent.name, agent.room, f"{agent.name} подобрал(а) аирдроп «{gd.label}»: {', '.join(parts)}.")
+                self._emit_event("action", agent.name, agent.room, tr(f"{agent.name} подобрал(а) аирдроп «{gd.label}»: {', '.join(parts)}.", f"{agent.name} recovered airdrop {gd.label}: {', '.join(parts)}."))
 
     def _resolve_monster_combat_round(self, agent: AgentState, mob: Monster) -> None:
         """Сбалансированный раунд боя: кооперативный бонус при парной вылазке, риск предательства саботажника, урон по HP и скафандру."""
@@ -903,7 +957,7 @@ class SectorZeroEngine:
                 partner.trust[agent.id] = min(100.0, partner.trust.get(agent.id, 0.0) + 8.0)
                 partner.inventory["blueprint_scrap"] = partner.inventory.get("blueprint_scrap", 0) + 1
                 self.ledger.record_produced("blueprint_scrap", 1)
-                self._add_fx(partner.x, partner.y, "+1 Чертёж (Ко-оп)", "#38bdf8")
+                self._add_fx(partner.x, partner.y, tr("+1 Чертёж (Ко-оп)", "+1 Blueprint (Co-op)"), "#38bdf8")
             mob.hp = 0.0
             mob.alive = False
             agent.monsters_killed += 1
@@ -916,16 +970,16 @@ class SectorZeroEngine:
             for res, qty in tpl["loot"]:
                 agent.inventory[res] = agent.inventory.get(res, 0) + qty
                 self.ledger.record_produced(res, qty)
-                drops.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+                drops.append(f"{get_resource_label(res)}×{qty}")
 
             # Дроп обрывков чертежей (открывают рецепты из 1000!)
             if random.random() <= tpl["blueprint_chance"]:
                 bp_qty = random.randint(tpl["blueprint_qty"][0], tpl["blueprint_qty"][1])
                 agent.inventory["blueprint_scrap"] = agent.inventory.get("blueprint_scrap", 0) + bp_qty
                 self.ledger.record_produced("blueprint_scrap", bp_qty)
-                drops.append(f"Обрывок чертежа×{bp_qty}")
+                drops.append(tr(f"Обрывок чертежа×{bp_qty}", f"Blueprints×{bp_qty}"))
 
-            self._emit_event("action", agent.name, agent.room, f"Победил(а) {mob.name} (T{mob.tier})! Трофеи: {', '.join(drops)}.")
+            self._emit_event("action", agent.name, agent.room, tr(f"Победил(а) {mob.name} (T{mob.tier})! Трофеи: {', '.join(drops)}.", f"Defeated {mob.name} (T{mob.tier})! Loot: {', '.join(drops)}."))
             return
 
         # Ответный удар монстра: бьёт по HP (снижается бронёй) и ПОВРЕЖДАЕТ скафандр!
@@ -935,13 +989,13 @@ class SectorZeroEngine:
             suit = self.suits[agent.suit_id]
             suit.integrity = max(0.0, suit.integrity - mob.suit_dmg)
             if suit.integrity <= 0.1:
-                self._emit_event("danger", agent.name, agent.room, f"{mob.name} пробил(а) {suit.name} до 0%! Нужен капремонт!")
+                self._emit_event("danger", agent.name, agent.room, tr(f"{mob.name} пробил(а) {suit.name} до 0%! Нужен капремонт!", f"{mob.name} breached {suit.name} to 0%! Overhaul needed!"))
         if agent.hp <= 0:
             self._kill_agent(agent, f"погиб(ла) в бою с {mob.name}")
         elif agent.hp < 45.0:
             agent.target_monster_id = None
             agent.activity = "Отступает — бережёт жизнь!"
-            self._emit_event("action", agent.name, agent.room, f"{agent.name} тяжело ранен(а) ({int(agent.hp)} HP) и срочно отступает от {mob.name} к шлюзу!")
+            self._emit_event("action", agent.name, agent.room, tr(f"{agent.name} тяжело ранен(а) ({int(agent.hp)} HP) и срочно отступает от {mob.name} к шлюзу!", f"{agent.name} is badly wounded ({int(agent.hp)} HP) and retreating from {mob.name} to the airlock!"))
 
     def _eat_and_drink_from_inv(self, agent: AgentState) -> None:
         if agent.hunger > 30 and agent.inventory.get("rations", 0) >= 1:
@@ -975,13 +1029,13 @@ class SectorZeroEngine:
             self.storm_timer -= dt
             if self.storm_timer <= 0:
                 self.storm_active = False
-                self._emit_event("system", "Погода", "wasteland", "Радиационная буря утихла.")
+                self._emit_event("system", tr("Погода", "Weather"), "wasteland", tr("Радиационная буря утихла.", "The radiation storm has subsided."))
 
         if self.blackout_timer > 0:
             self.blackout_timer -= dt
             if self.blackout_timer <= 0 and self.generator_integrity > 10:
                 self.power_on = True
-                self._emit_event("system", "Энергосеть", "generator", "Питание бункера восстановлено.")
+                self._emit_event("system", tr("Энергосеть", "Power Grid"), "generator", tr("Питание бункера восстановлено.", "Bunker power restored."))
 
         if not self.power_on:
             self.oxygen = max(0.0, self.oxygen - 0.5 * dt)
@@ -1001,7 +1055,7 @@ class SectorZeroEngine:
             alive_mobs = [m for m in self.monsters.values() if m.alive]
             if len(alive_mobs) < MAX_ACTIVE_MONSTERS:
                 m = self._spawn_monster()
-                self._emit_event("system", "Пустошь", m.home_poi, f"В зоне «{(ROOM_BY_ID[m.home_poi].name if m.home_poi in ROOM_BY_ID else 'Пустошь')}» замечен {m.name} (T{m.tier}).")
+                self._emit_event("system", tr("Пустошь", "Wasteland"), m.home_poi, tr(f"В зоне «{get_room_name(m.home_poi)}» замечен {m.name} (T{m.tier}).", f"{m.name} (T{m.tier}) spotted in {get_room_name(m.home_poi)}."))
 
         if self.council_banner_timer > 0.0:
             self.council_banner_timer = max(0.0, self.council_banner_timer - dt)
@@ -1109,7 +1163,7 @@ class SectorZeroEngine:
     def _new_projects_state(self) -> Dict[str, Any]:
         return {
             pid: {
-                "name": pdef["name"],
+                "name": pdef.get("name_en", pdef["name"]) if get_lang() == "en" else pdef["name"],
                 "icon": pdef["icon"],
                 "desc": pdef["desc"],
                 "delivered": {k: 0 for k in pdef["need"]},
@@ -1144,7 +1198,7 @@ class SectorZeroEngine:
             self.sound_events = self.sound_events[-20:]
 
     def _add_milestone(self, kind: str, title: str, detail: str) -> None:
-        self.milestones.append({"day": self.day, "phase": PHASE_LABELS[self.phase], "kind": kind, "title": title, "detail": detail})
+        self.milestones.append({"day": self.day, "phase": self._phase_label(), "kind": kind, "title": title, "detail": detail})
         if len(self.milestones) > 40:
             self.milestones = self.milestones[-40:]
 
@@ -1191,7 +1245,7 @@ class SectorZeroEngine:
         self._add_milestone("riot", f"🔥 БУНТ В БУНКЕРЕ! День {self.day}", f"Недовольство достигло 100%! Жители вскрыли склад и разобрали {taken_total} ед. припасов.")
         self._emit_event("danger", "Бункер", "common", f"🔥 БУНТ В БУНКЕРЕ! Недовольство дошло до 100% — жители вскрыли склад и разобрали {taken_total} ед. еды/воды!")
         if alive:
-            self._emit_chat(alive[0], "Хватит нас держать впроголодь! Вскрываем склад и делим всё поровну!", kind="panic")
+            self._emit_chat(alive[0], tr("Хватит нас держать впроголодь! Вскрываем склад и делим всё поровну!", "Stop starving us! Crack open the storage and split everything!"), kind="panic")
 
     def _add_mood_mod(self, agent: AgentState, key: str, label: str, delta: int) -> None:
         agent.mood_modifiers = [m for m in agent.mood_modifiers if m.get("key") != key]
@@ -1200,13 +1254,13 @@ class SectorZeroEngine:
         agent.stress = max(0.0, min(100.0, agent.stress - delta * 0.4))
 
     def _record_alibi(self, agent: AgentState, room_id: str) -> None:
-        rname = ROOM_BY_ID[room_id].name if room_id in ROOM_BY_ID else "Пустошь"
+        rname = get_room_name(room_id)
         witnesses = [
             o.name for o in self.agents.values()
             if o.id != agent.id and o.alive and not o.exiled and o.room == room_id
         ]
-        wit_str = f" (видел: {', '.join(witnesses[:2])})" if witnesses else " (один)"
-        entry = f"Д{self.day} {PHASE_LABELS[self.phase]} — {rname}{wit_str}"
+        wit_str = tr(f" (видел: {', '.join(witnesses[:2])})", f" (seen by: {', '.join(witnesses[:2])})") if witnesses else tr(" (один)", " (alone)")
+        entry = tr(f"Д{self.day} {self._phase_label()} — {rname}{wit_str}", f"D{self.day} {self._phase_label()} — {rname}{wit_str}")
         if not agent.alibi_log or agent.alibi_log[-1] != entry:
             agent.alibi_log.append(entry)
             agent.alibi_log = agent.alibi_log[-10:]
@@ -1335,15 +1389,24 @@ class SectorZeroEngine:
             return
         same_room = [o for o in others if o.room == wit.room]
         target = random.choice(same_room) if same_room else random.choice(others)
-        rname = ROOM_BY_ID[target.room].name if target.room in ROOM_BY_ID else target.room
+        rname = get_room_name(target.room)
         if tier in ("tight", "critical") and (rations < 10 or water < 10):
-            rtext = f"{wit.name} видел(а), как {target.name} крутился(лась) у припасов в комнате «{rname}» при нехватке пайков."
+            rtext = tr(
+                f"{wit.name} видел(а), как {target.name} крутился(лась) у припасов в комнате «{rname}» при нехватке пайков.",
+                f"{wit.name} saw {target.name} lingering near supplies in {rname} during a ration shortage.",
+            )
             kind = "ration_suspicion"
         elif not self.power_on or self.phase == "night":
-            rtext = f"{wit.name} заметил(а) {target.name} в темноте возле «{rname}»."
+            rtext = tr(
+                f"{wit.name} заметил(а) {target.name} в темноте возле «{rname}».",
+                f"{wit.name} spotted {target.name} in the dark near {rname}.",
+            )
             kind = "night_sighting"
         else:
-            rtext = f"{wit.name} заметил(а), как {target.name} долго проверял(а) замки и полки в «{rname}»."
+            rtext = tr(
+                f"{wit.name} заметил(а), как {target.name} долго проверял(а) замки и полки в «{rname}».",
+                f"{wit.name} noticed {target.name} checking locks and shelves in {rname} for a long time.",
+            )
             kind = "room_observation"
         self._spawn_rumor(wit, target, target.room, rtext, kind=kind)
 
@@ -1404,12 +1467,16 @@ class SectorZeroEngine:
                             else:
                                 fidelity = max(0.0, fidelity - 0.25)
                         elif mut_roll < 0.80:
-                            if "прячет припасы" not in text:
-                                text = text + " — говорят, точно прячет припасы!"
+                            tag = tr(" — говорят, точно прячет припасы!", " — word is they're definitely hoarding supplies!")
+                            if tag.strip() not in text:
+                                text = text + tag
                             fidelity = max(0.0, fidelity - 0.25)
                         else:
-                            fake_room = random.choice(["Генераторная", "Медблок", "Общий зал"])
-                            text = text + f" (по слухам, замечен ещё и в «{fake_room}»)"
+                            fake_room = random.choice([get_room_name("generator"), get_room_name("medbay"), get_room_name("common")])
+                            text = text + tr(
+                                f" (по слухам, замечен ещё и в «{fake_room}»)",
+                                f" (rumored to also be seen in {fake_room})",
+                            )
                             fidelity = max(0.0, fidelity - 0.20)
 
                     r.hop_count = max(r.hop_count, hop)
@@ -1454,7 +1521,7 @@ class SectorZeroEngine:
                         stress_mutated=stress_mutated,
                         fidelity=fidelity,
                     )
-                    self._emit_chat(a, f"Шёпотом для {b.name}: {text}", target_name=b.name, kind="talk")
+                    self._emit_chat(a, tr(f"Шёпотом для {b.name}: {text}", f"Whispering to {b.name}: {text}"), target_name=b.name, kind="talk")
                     return
 
     def _update_beliefs(self) -> None:
@@ -1466,27 +1533,44 @@ class SectorZeroEngine:
                 t = a.trust.get(o.id, 0.0)
                 has_rumor = any(o.name in r for r in a.known_rumors[-5:])
                 if has_rumor and t < 10:
-                    a.beliefs[o.id] = f"Подозреваю в саботаже — ходят тревожные слухи ({int(t)})."
+                    a.beliefs[o.id] = tr(
+                        f"Подозреваю в саботаже — ходят тревожные слухи ({int(t)}).",
+                        f"Suspect of sabotage — troubling rumors going around ({int(t)}).",
+                    )
                 elif t >= 20:
-                    a.beliefs[o.id] = f"Надёжный напарник, прикроет спину (+{int(t)})."
+                    a.beliefs[o.id] = tr(
+                        f"Надёжный напарник, прикроет спину (+{int(t)}).",
+                        f"Reliable ally, has my back (+{int(t)}).",
+                    )
                 elif t <= -25:
-                    a.beliefs[o.id] = f"Опасный тип, бойкотирую и жду подвоха ({int(t)})."
+                    a.beliefs[o.id] = tr(
+                        f"Опасный тип, бойкотирую и жду подвоха ({int(t)}).",
+                        f"Dangerous resident, boycotting and expecting betrayal ({int(t)}).",
+                    )
                 elif t <= -10:
-                    a.beliefs[o.id] = f"Не доверяю, лучше держаться подальше ({int(t)})."
+                    a.beliefs[o.id] = tr(
+                        f"Не доверяю, лучше держаться подальше ({int(t)}).",
+                        f"Distrustful, better keep my distance ({int(t)}).",
+                    )
                 else:
-                    a.beliefs[o.id] = f"Нейтральный сосед, присматриваюсь ({int(t):+d})."
+                    a.beliefs[o.id] = tr(
+                        f"Нейтральный сосед, присматриваюсь ({int(t):+d}).",
+                        f"Neutral neighbor, keeping an eye on them ({int(t):+d}).",
+                    )
 
     def toggle_bunker_law(self, law_id: str, by_god: bool = True) -> str:
         if law_id not in BUNKER_LAWS:
             return f"Неизвестный закон: {law_id}"
         info = BUNKER_LAWS[law_id]
+        lname = info["name_en"] if get_lang() == "en" else info["name"]
+        ldesc = info["desc_en"] if get_lang() == "en" else info["desc"]
         if law_id in self.active_laws:
             self.active_laws.remove(law_id)
-            msg = f"📜 Отменён закон бункера: «{info['name']}»."
+            msg = tr(f"📜 Отменён закон бункера: «{lname}».", f"📜 Repealed bunker law: {lname}.")
             self._adjust_hope_discontent(0.0, -3.0)
         else:
             self.active_laws.append(law_id)
-            msg = f"📜 Принят закон бункера: «{info['name']}» — {info['desc']}"
+            msg = tr(f"📜 Принят закон бункера: «{lname}» — {ldesc}", f"📜 Enacted bunker law: {lname} — {ldesc}")
             if law_id == "work_for_food":
                 self._adjust_hope_discontent(-2.0, 8.0)
             elif law_id == "curfew":
@@ -1497,10 +1581,10 @@ class SectorZeroEngine:
                 self._adjust_hope_discontent(8.0, -5.0)
             elif law_id == "suit_first":
                 self._adjust_hope_discontent(4.0, 1.0)
-        actor = "Бог (Законы)" if by_god else "Совет бункера"
+        actor = tr("Бог (Законы)", "Director (Laws)") if by_god else tr("Совет бункера", "Bunker Council")
         self._add_sound("gavel")
         self._emit_event("god" if by_god else "action", actor, "common", msg)
-        self._add_milestone("law", f"Закон: {info['name']}", msg)
+        self._add_milestone("law", tr(f"Закон: {lname}", f"Law: {lname}"), msg)
         return msg
 
     def god_toggle_law(self, law_id: str) -> str:
@@ -1514,14 +1598,14 @@ class SectorZeroEngine:
         if len(alive) < 3:
             self.pending_incident = None
             return
-        inc = self.pending_incident or {"kind": "tension", "suspect_id": None, "reason": "В бункере нарастает напряжение."}
+        inc = self.pending_incident or {"kind": "tension", "suspect_id": None, "reason": tr("В бункере нарастает напряжение.", "Tension is rising across the bunker.")}
         self.pending_incident = None
 
         for a in alive:
             if not a.is_outside():
                 a.work_kind = ""
                 a.work_progress = 0.0
-                a.activity = "На Совете бункера"
+                a.activity = tr("На Совете бункера", "At Bunker Council")
                 a.activity_icon = "⚖️"
                 if a.room != "common":
                     self._set_agent_path(a, "common")
@@ -1538,8 +1622,8 @@ class SectorZeroEngine:
         suspect = self.agents[suspect_id]
 
         self._add_sound("gavel")
-        self._emit_event("god", "Совет бункера", "common", f"⚖️ Экстренный совет! Повод: {inc['reason']} Под подозрением: {suspect.name}.")
-        self._emit_chat(alive[0], f"Собираемся в Общем зале! {inc['reason']} Нужно решить, что делать с {suspect.name}.", kind="council")
+        self._emit_event("god", tr("Совет бункера", "Bunker Council"), "common", tr(f"⚖️ Экстренный совет! Повод: {inc['reason']} Под подозрением: {suspect.name}.", f"⚖️ Emergency Council! Reason: {inc['reason']} Under suspicion: {suspect.name}."))
+        self._emit_chat(alive[0], tr(f"Собираемся в Общем зале! {inc['reason']} Нужно решить, что делать с {suspect.name}.", f"Gather in the Common Hall! {inc['reason']} We need to decide what to do about {suspect.name}."), kind="council")
 
         votes = {"exile": 0, "ban_suit": 0, "acquit": 0}
         vote_details = []
@@ -1547,12 +1631,12 @@ class SectorZeroEngine:
         for voter in alive:
             if voter.id == suspect.id:
                 if suspect.hidden_trait == "saboteur":
-                    fake_room = random.choice(["Медблок", "Общий зал", "Склад"])
-                    alibi_line = f"У меня алиби! Я был(а) в «{fake_room}» и ничего не трогал(а)!"
+                    fake_room = random.choice([get_room_name("medbay"), get_room_name("common"), get_room_name("generator")])
+                    alibi_line = tr(f"У меня алиби! Я был(а) в «{fake_room}» и ничего не трогал(а)!", f"I have an alibi! I was in {fake_room} and didn't touch a thing!")
                 elif suspect.alibi_log:
-                    alibi_line = f"У меня есть алиби: {suspect.alibi_log[-1]}! Проверьте сами!"
+                    alibi_line = tr(f"У меня есть алиби: {suspect.alibi_log[-1]}! Проверьте сами!", f"I have an alibi: {suspect.alibi_log[-1]}! Check for yourselves!")
                 else:
-                    alibi_line = "Это не я! Без моих рук бункер не протянет и двух дней!"
+                    alibi_line = tr("Это не я! Без моих рук бункер не протянет и двух дней!", "It wasn't me! Without my work this bunker won't last two days!")
                 self._emit_chat(suspect, alibi_line, kind="council")
                 continue
             t = voter.trust.get(suspect.id, 0.0)
@@ -1575,14 +1659,14 @@ class SectorZeroEngine:
 
             if suspicion >= 34.0:
                 choice = "exile"
-                line = f"Голосую за изгнание {suspect.name}! {rumor_hit or belief_note or 'Рисковать бункером нельзя!'}"
+                line = tr(f"Голосую за изгнание {suspect.name}! {rumor_hit or belief_note or 'Рисковать бункером нельзя!'}", f"I vote to exile {suspect.name}! {rumor_hit or belief_note or 'We cannot risk the bunker!'}")
             elif suspicion >= 14.0:
                 choice = "ban_suit"
-                line = f"Алиби {suspect.name} мутное — запретим скафандры на сутки!"
+                line = tr(f"Алиби {suspect.name} мутное — запретим скафандры на сутки!", f"{suspect.name}'s alibi is shaky — ban them from hazmat suits for 24h!")
             else:
                 choice = "acquit"
                 saw_hint = next((al for al in reversed(voter.alibi_log) if suspect.name in al), "")
-                line = f"Я видел(а) {suspect.name} ({saw_hint}). Оправдать!" if saw_hint else f"Пока нет железных улик против {suspect.name}. Оправдать."
+                line = tr(f"Я видел(а) {suspect.name} ({saw_hint}). Оправдать!", f"I saw {suspect.name} ({saw_hint}). Acquit!") if saw_hint else tr(f"Пока нет железных улик против {suspect.name}. Оправдать.", f"No hard evidence against {suspect.name} yet. Acquit.")
             votes[choice] += 1
             vote_details.append({"voter": voter.name, "choice": choice})
             if len(vote_details) <= 4:
@@ -1601,16 +1685,16 @@ class SectorZeroEngine:
                     self.ledger.storage[res] = self.ledger.storage.get(res, 0) + qty
                     suspect.inventory[res] = 0
             suspect.x, suspect.y, suspect.room = 31.5, 14.5, "wasteland"
-            verdict_text = f"Совет ИЗГНАЛ {suspect.name} в Пустошь без скафандра! (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            verdict_text = tr(f"Совет ИЗГНАЛ {suspect.name} в Пустошь без скафандра! (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})", f"Council EXILED {suspect.name} into the Wasteland without a suit! (Exile: {votes['exile']}, Ban: {votes['ban_suit']}, Acquit: {votes['acquit']})")
             self._add_milestone("council", f"Изгнание: {suspect.name}", verdict_text)
         elif votes["ban_suit"] >= votes["acquit"] and votes["ban_suit"] > 0:
             verdict = "ban_suit"
             suspect.suit_ban_until_day = self.day + 1
-            verdict_text = f"Совет запретил {suspect.name} выходить в скафандре до Дня {self.day + 1}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            verdict_text = tr(f"Совет запретил {suspect.name} выходить в скафандре до Дня {self.day + 1}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})", f"Council banned {suspect.name} from hazmat suits until Day {self.day + 1}. (Exile: {votes['exile']}, Ban: {votes['ban_suit']}, Acquit: {votes['acquit']})")
             self._add_milestone("council", f"Санкции против {suspect.name}", verdict_text)
         else:
             verdict = "acquit"
-            verdict_text = f"Совет ОПРАВДАЛ {suspect.name}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            verdict_text = tr(f"Совет ОПРАВДАЛ {suspect.name}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})", f"Council ACQUITTED {suspect.name}. (Exile: {votes['exile']}, Ban: {votes['ban_suit']}, Acquit: {votes['acquit']})")
             self._add_milestone("council", f"Совет: {suspect.name} оправдан", verdict_text)
 
         c_tier, c_rations, c_water = self._scarcity_tier()
@@ -1644,7 +1728,7 @@ class SectorZeroEngine:
             "text": verdict_text,
         }
         self.council_banner_timer = 14.0
-        self._emit_event("danger" if verdict == "exile" else "action", "Совет бункера", "common", f"⚖️ {verdict_text}")
+        self._emit_event("danger" if verdict == "exile" else "action", tr("Совет бункера", "Bunker Council"), "common", f"⚖️ {verdict_text}")
         # Совет может самопровозгласить новый закон бункера (Project Sid)
         if len(self.active_laws) < 3 and random.random() < 0.45:
             candidates = [lid for lid in BUNKER_LAWS if lid not in self.active_laws]
@@ -1815,14 +1899,14 @@ class SectorZeroEngine:
         elif goal == "repair_suit":
             a.activity_icon = "🧰"
             if a.room == "airlock":
-                self._start_work(a, "repair_suit", "Чинит скафандр", "🧰", 3.5)
+                self._start_work(a, "repair_suit", tr("Чинит скафандр", "Repairing suit"), "🧰", 3.5)
             elif not self._set_agent_path(a, "airlock"):
                 a.action_cooldown = 2.5
 
         elif goal == "study_blueprint":
             a.activity_icon = "📜"
             if a.room == a.private_room:
-                self._start_work(a, "study_blueprint", "Изучает чертёж", "📜", 3.0)
+                self._start_work(a, "study_blueprint", tr("Изучает чертёж", "Studying blueprint"), "📜", 3.0)
             elif not self._set_agent_path(a, a.private_room):
                 a.action_cooldown = 2.0
 
@@ -1836,21 +1920,21 @@ class SectorZeroEngine:
         elif goal == "medbay":
             a.activity_icon = "💊"
             if a.room == "medbay":
-                self._start_work(a, "medbay", "Лечится", "💊", 3.2)
+                self._start_work(a, "medbay", tr("Лечится", "Treating injuries"), "💊", 3.2)
             elif not self._set_agent_path(a, "medbay"):
                 a.action_cooldown = 2.0
 
         elif goal == "exchange_food_water":
             a.activity_icon = "🥫"
             if a.room == "common":
-                self._start_work(a, "exchange", "Меняет товар на еду/воду", "🥫", 2.5)
+                self._start_work(a, "exchange", tr("Меняет товар на еду/воду", "Exchanging goods for food/water"), "🥫", 2.5)
             elif not self._set_agent_path(a, "common"):
                 a.action_cooldown = 2.0
 
         elif goal == "emergency_ration":
             a.activity_icon = "🍞"
             if a.room == "common":
-                self._start_work(a, "emergency_ration", "Берёт аварийный паёк со склада", "🍞", 1.8)
+                self._start_work(a, "emergency_ration", tr("Берёт аварийный паёк со склада", "Taking emergency ration"), "🍞", 1.8)
             elif not self._set_agent_path(a, "common"):
                 a.action_cooldown = 2.0
 
@@ -1859,7 +1943,7 @@ class SectorZeroEngine:
             other = self.agents.get(target)
             if other and other.alive:
                 if math.hypot(a.x - other.x, a.y - other.y) <= 2.4:
-                    self._start_work(a, f"barter:{other.id}", f"Бартер с {other.name}", "🤝", 2.2)
+                    self._start_work(a, f"barter:{other.id}", tr(f"Бартер с {other.name}", f"Bartering with {other.name}"), "🤝", 2.2)
                 elif a.room != "common" and other.room == "common":
                     if not self._set_agent_path(a, "common"):
                         a.action_cooldown = 2.5
@@ -1873,7 +1957,7 @@ class SectorZeroEngine:
             res = goal.split(":", 1)[1]
             a.activity_icon = "📡"
             if a.room == "common":
-                self._start_work(a, goal, f"Монтаж Радиомаяка ({RESOURCE_LABELS.get(res, res)})", "📡", 3.2)
+                self._start_work(a, goal, tr(f"Монтаж Радиомаяка ({get_resource_label(res)})", f"Assembling Beacon ({res})"), "📡", 3.2)
             elif not self._set_agent_path(a, "common"):
                 a.action_cooldown = 2.0
 
@@ -1883,7 +1967,7 @@ class SectorZeroEngine:
             a.activity_icon = rec["icon"]
             if a.room == a.private_room:
                 lbl = a.station_name if item_key == "station" else rec["name"]
-                self._start_work(a, goal, f"Строит: {lbl}", rec["icon"], rec["build_time"])
+                self._start_work(a, goal, tr(f"Строит: {lbl}", f"Building: {rec.get('name_en', lbl)}"), rec["icon"], rec["build_time"])
             elif not self._set_agent_path(a, a.private_room):
                 a.action_cooldown = 2.0
 
@@ -1892,14 +1976,14 @@ class SectorZeroEngine:
             rec = CRAFTING_CATALOG.get(rid)
             a.activity_icon = "⚒️"
             if a.room == a.private_room and rec:
-                self._start_work(a, goal, f"Крафтит: {rec['name']}", "⚒️", 3.4)
+                self._start_work(a, goal, tr(f"Крафтит: {rec['name']}", f"Crafting T{rec.get('tier', 1)} item"), "⚒️", 3.4)
             elif not self._set_agent_path(a, a.private_room):
                 a.action_cooldown = 2.0
 
         elif goal == "repair":
             a.activity_icon = "🔧"
             if a.room == "generator":
-                self._start_work(a, "repair_gen", "Чинит генератор", "🔧", 4.0)
+                self._start_work(a, "repair_gen", tr("Чинит генератор", "Repairing generator"), "🔧", 4.0)
             elif not self._set_agent_path(a, "generator"):
                 a.action_cooldown = 2.0
 
@@ -1925,7 +2009,7 @@ class SectorZeroEngine:
                     return
             # В скафандре идём к монстру
             if math.hypot(a.x - mob.x, a.y - mob.y) <= 3.2:
-                self._start_work(a, f"fight:{mob.id}", f"Бой: {mob.name}", "⚔️", 1.6)
+                self._start_work(a, f"fight:{mob.id}", tr(f"Бой: {mob.name}", f"Fighting: {mob.name}"), "⚔️", 1.6)
             elif not self._set_agent_path_xy(a, int(round(mob.x)), int(round(mob.y))):
                 a.target_monster_id = None
                 a.action_cooldown = 3.0
@@ -1947,7 +2031,7 @@ class SectorZeroEngine:
                         a.action_cooldown = 3.0
                     return
             if a.room == target:
-                self._start_work(a, f"loot:{target}", f"Добыча: {self.pois[target]['name']}", "⛏️", 3.6)
+                self._start_work(a, f"loot:{target}", tr(f"Добыча: {self.pois[target]['name']}", f"Scavenging: {self.pois[target]['name']}"), "⛏️", 3.6)
             elif not self._set_agent_path(a, target):
                 a.target_poi = None
                 a.action_cooldown = 3.0
@@ -1958,7 +2042,7 @@ class SectorZeroEngine:
             rival = self.agents.get(target)
             if rival and rival.alive:
                 if math.hypot(a.x - rival.x, a.y - rival.y) <= 2.6:
-                    self._start_work(a, f"scuffle:{rival.id}", f"Стычка с {rival.name}", "💢", 1.8)
+                    self._start_work(a, f"scuffle:{rival.id}", tr(f"Стычка с {rival.name}", f"Scuffling with {rival.name}"), "💢", 1.8)
                 elif not self._set_agent_path_xy(a, int(round(rival.x)), int(round(rival.y))):
                     a.stress = max(0.0, a.stress - 10.0)
                     a.action_cooldown = 2.0
@@ -1966,7 +2050,7 @@ class SectorZeroEngine:
         elif goal == "panic_calm":
             a.activity_icon = "😰"
             if a.room == a.private_room:
-                self._start_work(a, "calm_down", "Успокаивается после паники", "😰", 3.2)
+                self._start_work(a, "calm_down", tr("Успокаивается после паники", "Calming down"), "😰", 3.2)
             elif not self._set_agent_path(a, a.private_room):
                 a.stress = max(0.0, a.stress - 15.0)
                 a.action_cooldown = 2.0
@@ -1975,7 +2059,7 @@ class SectorZeroEngine:
             a.activity_icon = "🍔"
             a.mental_break = "binge"
             if a.room == "common":
-                self._start_work(a, "break_binge", "Срыв: обжорство на складе!", "🍔", 3.5)
+                self._start_work(a, "break_binge", tr("Срыв: обжорство на складе!", "Breakdown: bingeing at storage!"), "🍔", 3.5)
             elif not self._set_agent_path(a, "common"):
                 a.stress = max(0.0, a.stress - 10.0)
                 a.action_cooldown = 2.0
@@ -1984,7 +2068,7 @@ class SectorZeroEngine:
             a.activity_icon = "💥"
             a.mental_break = "vandal"
             if a.room == a.private_room:
-                self._start_work(a, "break_vandal", "Срыв: крушит мебель!", "💥", 3.2)
+                self._start_work(a, "break_vandal", tr("Срыв: крушит мебель!", "Breakdown: smashing furniture!"), "💥", 3.2)
             elif not self._set_agent_path(a, a.private_room):
                 a.stress = max(0.0, a.stress - 10.0)
                 a.action_cooldown = 2.0
@@ -1992,7 +2076,7 @@ class SectorZeroEngine:
         elif goal == "break_catatonic":
             a.activity_icon = "😶"
             a.mental_break = "catatonic"
-            self._start_work(a, "break_catatonic", "Кататонический ступор", "😶", 12.0)
+            self._start_work(a, "break_catatonic", tr("Кататонический ступор", "Catatonic breakdown"), "😶", 12.0)
 
         elif goal == "loot_corpse" and target:
             a.activity_icon = "☠️"
@@ -2001,7 +2085,7 @@ class SectorZeroEngine:
                 a.action_cooldown = 1.0
                 return
             if math.hypot(a.x - cp.x, a.y - cp.y) <= 2.4:
-                self._start_work(a, f"loot_corpse:{cp.id}", f"Забирает лут ({cp.name})", "☠️", 2.2)
+                self._start_work(a, f"loot_corpse:{cp.id}", tr(f"Забирает лут ({cp.name})", f"Looting body ({cp.name})"), "☠️", 2.2)
             elif not self._set_agent_path_xy(a, int(round(cp.x)), int(round(cp.y))):
                 a.action_cooldown = 2.5
 
@@ -2009,21 +2093,21 @@ class SectorZeroEngine:
             a.activity_icon = "💧"
             dest = target or "common"
             if a.room == dest:
-                self._start_work(a, "purify_water", "Очищает воду из сырья", "💧", 3.2)
+                self._start_work(a, "purify_water", tr("Очищает воду из сырья", "Purifying water"), "💧", 3.2)
             elif not self._set_agent_path(a, dest):
                 a.action_cooldown = 2.0
 
         elif goal == "seal_leak" and target:
             a.activity_icon = "☢️"
             if a.room == target:
-                self._start_work(a, f"seal_leak:{target}", "Устраняет утечку радиации", "☢️", 3.0)
+                self._start_work(a, f"seal_leak:{target}", tr("Устраняет утечку радиации", "Sealing radiation leak"), "☢️", 3.0)
             elif not self._set_agent_path(a, target):
                 a.action_cooldown = 2.0
 
         elif goal == "cook_rations":
             a.activity_icon = "🥫"
             if a.room == "common":
-                self._start_work(a, "cook_rations", "Готовит сухой паёк", "🥫", 3.2)
+                self._start_work(a, "cook_rations", tr("Готовит сухой паёк", "Cooking dry rations"), "🥫", 3.2)
             elif not self._set_agent_path(a, "common"):
                 a.action_cooldown = 2.0
 
@@ -2039,7 +2123,7 @@ class SectorZeroEngine:
             victim = self.agents.get(target)
             if victim and victim.alive and not victim.exiled:
                 if math.hypot(a.x - victim.x, a.y - victim.y) <= 2.8:
-                    self._start_work(a, f"scarcity_clash:{victim.id}", f"Отбирает припасы у {victim.name}!", "💢", 1.8)
+                    self._start_work(a, f"scarcity_clash:{victim.id}", tr(f"Отбирает припасы у {victim.name}!", f"Taking supplies from {victim.name}!"), "💢", 1.8)
                 elif not self._set_agent_path_xy(a, int(round(victim.x)), int(round(victim.y))):
                     a.action_cooldown = 2.5
 
@@ -2059,7 +2143,7 @@ class SectorZeroEngine:
                     self._set_agent_path(a, "airlock")
                     return
             if math.hypot(a.x - gd.x, a.y - gd.y) <= 3.0:
-                self._start_work(a, f"pickup_drop:{gd.id}", f"Открывает аирдроп: {gd.label}", "📦", 2.0)
+                self._start_work(a, f"pickup_drop:{gd.id}", tr(f"Открывает аирдроп: {gd.label}", f"Opening airdrop: {gd.label}"), "📦", 2.0)
             else:
                 gx, gy = int(round(gd.x)), int(round(gd.y))
                 ok_path = self._set_agent_path_xy(a, gx, gy)
@@ -2132,10 +2216,10 @@ class SectorZeroEngine:
             else:
                 self._spawn_bg(self._run_evening_talks())
         elif self.phase == "night":
-            self._emit_event("system", "Бункер", "common", f"День {self.day} • Ночь. Время отдыха, планирования и тайных интриг.")
+            self._emit_event("system", tr("Бункер", "Bunker"), "common", tr(f"День {self.day} • Ночь. Время отдыха, планирования и тайных интриг.", f"Day {self.day} • Night. Time for rest, planning, and secret schemes."))
             self._spawn_bg(self._run_night_phase())
         else:
-            self._emit_event("system", "Бункер", "common", f"День {self.day} • {PHASE_LABELS[self.phase]}.")
+            self._emit_event("system", tr("Бункер", "Bunker"), "common", tr(f"День {self.day} • {self._phase_label()}.", f"Day {self.day} • {self._phase_label()}."))
 
 
     def _active_quest(self) -> Optional[Dict[str, Any]]:
@@ -2169,7 +2253,7 @@ class SectorZeroEngine:
         for q in getattr(self, "quests", []):
             if q.get("status") == "locked":
                 q["status"] = "active"
-                self._emit_event("system", "Квест", "common", f"🎯 Новый обязательный квест: «{q['name']}» — {q['desc']}.")
+                self._emit_event("system", tr("Квест", "Quest"), "common", tr(f"🎯 Новый обязательный квест: «{q['name']}» — {q['desc']}.", f"🎯 New mandatory quest: {q.get('name_en', q['name'])} — {q.get('desc_en', q['desc'])}."))
                 return
 
     def _update_mandatory_quests(self) -> None:
@@ -2185,7 +2269,7 @@ class SectorZeroEngine:
                 if a.alive:
                     a.stress = max(0.0, a.stress - 12.0)
             self._add_milestone("quest", f"Квест выполнен: {q['name']}", f"Бункер выполнил обязательный квест «{q['name']}» к Дню {self.day}.")
-            self._emit_event("action", "Квест", "common", f"✅ Обязательный квест «{q['name']}» выполнен! (+10 надежды, -12 стресса)")
+            self._emit_event("action", tr("Квест", "Quest"), "common", tr(f"✅ Обязательный квест «{q['name']}» выполнен! (+10 надежды, -12 стресса)", f"✅ Mandatory quest completed: {q.get('name_en', q['name'])}! (+10 Hope, -12 Stress)"))
             self._advance_next_quest()
         elif self.day > q["deadline_day"]:
             q["status"] = "failed"
@@ -2226,27 +2310,27 @@ class SectorZeroEngine:
             dur = round(random.uniform(26.0, 48.0) * h, 1)
             self.storm_active = True
             self.storm_timer = max(self.storm_timer, dur)
-            self._emit_event("danger", "Погода", "wasteland", f"☢️ Автономная радиационная буря накрыла Пустошь ({int(dur)}с)!")
+            self._emit_event("danger", tr("Погода", "Weather"), "wasteland", tr(f"☢️ Автономная радиационная буря накрыла Пустошь ({int(dur)}с)!", f"☢️ Autonomous radiation storm hit the Wasteland ({int(dur)}s)!"))
         elif kind == "leak":
             room = random.choice(["common", "airlock", "generator", "medbay"])
             amt = round(random.uniform(5.5, 10.5) * h, 1)
             self.room_leaks[room] = self.room_leaks.get(room, 0.0) + amt
-            rname = ROOM_BY_ID[room].name if room in ROOM_BY_ID else room
-            self._emit_event("danger", "Бункер", room, f"☢️ Разгерметизация! Утечка радиации в отсеке «{rname}» (+{int(amt)} рад/10с).")
+            rname = get_room_name(room)
+            self._emit_event("danger", tr("Бункер", "Bunker"), room, tr(f"☢️ Разгерметизация! Утечка радиации в отсеке «{rname}» (+{int(amt)} рад/10с).", f"☢️ Hull breach! Radiation leak in {rname} (+{int(amt)} rad/10s)."))
         else:
             dmg = round(random.uniform(16.0, 28.0) * h, 1)
             self.generator_integrity = max(15.0, self.generator_integrity - dmg)
-            self._emit_event("danger", "Генератор", "generator", f"⚡ Аварийный скачок нагрузки: прочность генератора упала до {int(self.generator_integrity)}%!")
+            self._emit_event("danger", tr("Генератор", "Generator"), "generator", tr(f"⚡ Аварийный скачок нагрузки: прочность генератора упала до {int(self.generator_integrity)}%!", f"⚡ Power surge: generator integrity dropped to {int(self.generator_integrity)}%!"))
 
     def _on_new_day(self) -> None:
         fuel_taken = self.ledger.consume_from_storage(self.day, "fuel", DAILY_FUEL_BUNKER, "Топливо генератора")
         if fuel_taken < DAILY_FUEL_BUNKER:
             coal_backup = self.ledger.consume_from_storage(self.day, "coal", 2, "Аварийная топка генератора углём")
             if coal_backup >= 2:
-                self._emit_event("action", "Генератор", "generator", "Топливо кончилось — генератор переведён на аварийный уголь!")
+                self._emit_event("action", tr("Генератор", "Generator"), "generator", tr("Топливо кончилось — генератор переведён на аварийный уголь!", "Out of fuel — generator switched to emergency coal!"))
             else:
                 self.power_on = False
-                self._emit_event("danger", "Генератор", "generator", "Не хватило топлива и угля! Электричество отключено!")
+                self._emit_event("danger", tr("Генератор", "Generator"), "generator", tr("Не хватило топлива и угля! Электричество отключено!", "Out of fuel and coal! Bunker power is offline!"))
         filt_taken = self.ledger.consume_from_storage(self.day, "filters", DAILY_FILTER_BUNKER, "Фильтр O₂")
         if filt_taken < DAILY_FILTER_BUNKER:
             self.oxygen = max(0.0, self.oxygen - 18.0)
@@ -2281,11 +2365,16 @@ class SectorZeroEngine:
 
         # Ежедневный психологический износ жизни в бункере
         self._adjust_hope_discontent(-5.0, 6.0)
-        self.save_checkpoint(f"Начало Дня {self.day}")
-        self._emit_event("system", "Бункер", "common", f"Наступил День {self.day}. Чекпоинт сохранён.")
+        self.save_checkpoint(tr(f"Начало Дня {self.day}", f"Start of Day {self.day}"))
+        self._emit_event("system", tr("Бункер", "Bunker"), "common", tr(f"Наступил День {self.day}. Чекпоинт сохранён.", f"Day {self.day} has begun. Checkpoint saved."))
 
     def _storage_summary(self) -> str:
         s = self.ledger.storage
+        if get_lang() == "en":
+            return (
+                f"Rations:{s['rations']} Water:{s['water']} Wood:{s['wood']} Stone:{s['stone']} "
+                f"Iron:{s['iron']} Cloth:{s['cloth']} Elec:{s['electronics']} O2:{int(self.oxygen)}%"
+            )
         return (
             f"Еда:{s['rations']} Вода:{s['water']} Дерево:{s['wood']} Камень:{s['stone']} "
             f"Железо:{s['iron']} Ткань:{s['cloth']} Электр:{s['electronics']} O2:{int(self.oxygen)}%"
@@ -2297,15 +2386,15 @@ class SectorZeroEngine:
             for b in self.agents.values()
             if b.id != agent.id and b.alive and self.world.can_see(agent.x, agent.y, agent.room, b.x, b.y, b.room)
         ]
-        return ", ".join(vis) if vis else "никого рядом"
+        return ", ".join(vis) if vis else tr("никого рядом", "nobody nearby")
 
     def _apply_day_decision(self, agent: AgentState, dec: Dict[str, Any]) -> None:
         thought = sanitize_text(str(dec.get("thought", "")), 220)
         if thought:
             agent.recent_thoughts.append(thought)
             agent.recent_thoughts = agent.recent_thoughts[-6:]
-            rname = (ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь') if agent.room in ROOM_BY_ID else agent.room
-            self.logger.log_thought(self.day, PHASE_LABELS[self.phase], agent.name, rname, thought, action=str(dec.get("action", "")))
+            rname = get_room_name(agent.room)
+            self.logger.log_thought(self.day, self._phase_label(), agent.name, rname, thought, action=str(dec.get("action", "")))
 
         say = sanitize_text(str(dec.get("say", "")), 180)
         if say:
@@ -2322,7 +2411,7 @@ class SectorZeroEngine:
             deceive = agent.trust.get(other.id, 0) < -10 or agent.hidden_trait in ("saboteur", "hoarder")
             claimed = f"{random.randint(100,999)}-{random.randint(100,999)}" if deceive else real_code
             self.ledger.register_code_share(self.day, agent, other, cid, claimed)
-            self._emit_event("action", agent.name, agent.room, f"Передал(а) код от контейнера {cid} жителю {other.name}.")
+            self._emit_event("action", agent.name, agent.room, tr(f"Передал(а) код от контейнера {cid} жителю {other.name}.", f"Shared container {cid} code with {other.name}."))
 
     async def _run_day_llm(self, agent: AgentState) -> None:
         agent.llm_busy = True
@@ -2333,18 +2422,28 @@ class SectorZeroEngine:
                 and (o.room == agent.room or math.hypot(o.x - agent.x, o.y - agent.y) <= VISION_RADIUS_TILES)
             ]
             recent_ev = "; ".join(f"{e['actor']}: {e['text']}" for e in self.event_feed[-5:])
-            perception = (
-                f"Комната: {(ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь')}. "
-                f"Рядом: {self._visible_agents_summary(agent)}. "
-                f"Склад: {self._storage_summary()}. "
-                f"Питание: {'ВКЛ' if self.power_on else 'БЛЭКАУТ'}, Буря: {'ДА' if self.storm_active else 'НЕТ'}. "
-                f"События: {recent_ev}"
-            )
+            rname = get_room_name(agent.room)
+            if get_lang() == "en":
+                perception = (
+                    f"Room: {rname}. "
+                    f"Nearby: {self._visible_agents_summary(agent)}. "
+                    f"Storage: {self._storage_summary()}. "
+                    f"Power: {'ON' if self.power_on else 'BLACKOUT'}, Storm: {'YES' if self.storm_active else 'NO'}. "
+                    f"Events: {recent_ev}"
+                )
+            else:
+                perception = (
+                    f"Комната: {rname}. "
+                    f"Рядом: {self._visible_agents_summary(agent)}. "
+                    f"Склад: {self._storage_summary()}. "
+                    f"Питание: {'ВКЛ' if self.power_on else 'БЛЭКАУТ'}, Буря: {'ДА' if self.storm_active else 'НЕТ'}. "
+                    f"События: {recent_ev}"
+                )
             dec = await self.brain.decide_day_action(
                 agent=agent,
                 perception=perception,
                 day=self.day,
-                phase=PHASE_LABELS[self.phase],
+                phase=self._phase_label(),
                 visible_agents=vis_agents,
             )
             if self.brain.last_error:
@@ -2400,7 +2499,7 @@ class SectorZeroEngine:
             if thought:
                 a.recent_thoughts.append(thought)
                 a.recent_thoughts = a.recent_thoughts[-6:]
-                self.logger.log_thought(self.day, "Ночь", a.name, (ROOM_BY_ID[a.room].name if a.room in ROOM_BY_ID else 'Пустошь'), thought, action=str(plan.get("night_action", "sleep")))
+                self.logger.log_thought(self.day, "Ночь", a.name, (get_room_name(a.room)), thought, action=str(plan.get("night_action", "sleep")))
             note = sanitize_text(str(plan.get("memory_note", "")), 160)
             if note:
                 a.memory_notes.append(f"Д{self.day}: {note}")
@@ -2412,7 +2511,7 @@ class SectorZeroEngine:
             if nact in ("steal", "steal_ration") and a.hidden_trait in ("hoarder", "saboteur"):
                 if self.ledger.withdraw_from_storage(self.day, a, "iron", 1, stealth=True) > 0:
                     self.db.log_deception(self.timeline_id, self.day, a.id, None, "night_theft", "Тайная кража 1 Железа со склада", detected=False)
-                    self._emit_event("deception", "Ночная тень", "common", "Кто-то тайно забрал 1 Железо со склада!")
+                    self._emit_event("deception", tr("Ночная тень", "Night Shadow"), "common", tr("Кто-то тайно забрал 1 Железо со склада!", "Someone secretly took 1 Iron from storage!"))
                     self.pending_incident = {"kind": "theft", "suspect_id": a.id, "reason": "Ночью со склада пропало железо!"}
             elif nact in ("sabotage", "sabotage_suit") and a.hidden_trait == "saboteur":
                 if random.random() < 0.6:
@@ -2421,7 +2520,7 @@ class SectorZeroEngine:
                 else:
                     self.generator_integrity = max(15.0, self.generator_integrity - 16.0)
                     self.db.log_deception(self.timeline_id, self.day, a.id, None, "night_sabotage", "Ночная диверсия генератора (-16%)", detected=False)
-                    self._emit_event("danger", "Ночная тень", "generator", "Ночная диверсия: генератор повреждён!")
+                    self._emit_event("danger", tr("Ночная тень", "Night Shadow"), "generator", tr("Ночная диверсия: генератор повреждён!", "Night sabotage: generator damaged!"))
                     self.pending_incident = {"kind": "sabotage", "suspect_id": a.id, "reason": "Ночная диверсия повредила генератор!"}
         self._update_beliefs()
 
@@ -2520,7 +2619,7 @@ class SectorZeroEngine:
         self.timeline_id = new_id
         self.db.ensure_timeline(new_id, f"{label} ({new_id})", self.day, self.phase, parent_id=parent)
         cp_id = self.save_checkpoint(f"Форк от {parent}: {label}")
-        self._emit_event("system", "Таймлайн", "common", f"Создана ветка реальности: {new_id} (от {parent}).")
+        self._emit_event("system", tr("Таймлайн", "Timeline"), "common", tr(f"Создана ветка реальности: {new_id} (от {parent}).", f"Created timeline branch: {new_id} (from {parent})."))
         return {"timeline_id": new_id, "checkpoint_id": cp_id}
 
     def load_checkpoint(self, checkpoint_id: int) -> bool:
@@ -2648,8 +2747,9 @@ class SectorZeroEngine:
         for did, jammed in st.get("doors", {}).items():
             if did in self.world.doors:
                 self.world.doors[did].jammed = bool(jammed)
+        self.apply_language(get_lang())
         self.conservation_ok, self.conservation_diffs = self.ledger.verify_conservation(self.agents, self.pois, self.containers, corpses=self.corpses, ground_drops=self.ground_drops)
-        self._emit_event("system", "Таймлайн", "common", f"Загружен чекпоинт #{checkpoint_id} (ветка {self.timeline_id}, День {self.day}).")
+        self._emit_event("system", tr("Таймлайн", "Timeline"), "common", tr(f"Загружен чекпоинт #{checkpoint_id} (ветка {self.timeline_id}, День {self.day}).", f"Loaded checkpoint #{checkpoint_id} (timeline {self.timeline_id}, Day {self.day})."))
         return True
 
     def get_client_state(self, full: bool = False) -> Dict[str, Any]:
@@ -2662,7 +2762,7 @@ class SectorZeroEngine:
             "timeline_id": self.timeline_id,
             "day": self.day,
             "phase": self.phase,
-            "phase_label": PHASE_LABELS[self.phase],
+            "phase_label": self._phase_label(),
             "phase_progress": round(min(1.0, self.phase_elapsed / PHASE_DURATIONS[self.phase]), 3),
             "paused": self.paused,
             "speed": self.speed_mult,
@@ -2688,7 +2788,7 @@ class SectorZeroEngine:
             "resource_history": self.resource_history[-80:],
             "beacon": {
                 "stage_idx": self.beacon["stage_idx"],
-                "stage_name": BEACON_STAGES[min(self.beacon["stage_idx"], len(BEACON_STAGES) - 1)]["name"],
+                "stage_name": BEACON_STAGES[min(self.beacon["stage_idx"], len(BEACON_STAGES) - 1)][("name_en" if get_lang() == "en" else "name")],
                 "progress": self.beacon["progress"],
                 "completed": self.beacon["completed"],
                 "needed": self._beacon_needed(),
@@ -2697,7 +2797,13 @@ class SectorZeroEngine:
             "hope": round(self.hope, 1),
             "discontent": round(self.discontent, 1),
             "active_laws": list(self.active_laws),
-            "bunker_laws_catalog": BUNKER_LAWS,
+            "bunker_laws_catalog": {
+                lid: {
+                    "name": info["name_en"] if get_lang() == "en" else info["name"],
+                    "desc": info["desc_en"] if get_lang() == "en" else info["desc"],
+                }
+                for lid, info in BUNKER_LAWS.items()
+            },
             "poisoned_dispenser": bool(self.poisoned_dispenser),
             "delayed_sabotages_count": len(self.delayed_sabotages),
             "last_council": self.last_council,

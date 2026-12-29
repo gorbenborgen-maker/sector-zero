@@ -5,7 +5,10 @@ import random
 from typing import Any, Dict, List, Optional, Tuple
 
 from anti_cheat import apply_trust_delta, can_attempt_container
+from i18n import tr
 from config import (
+    get_build_name,
+    get_resource_label,
     BARTER_VALUES,
     BUILD_RECIPES,
     CONTAINER_MAX_ATTEMPTS_PER_DAY,
@@ -335,8 +338,8 @@ class EconomyLedger:
         apply_trust_delta(agent_a.trust, agent_a.daily_trust_gain, agent_b.id, 6)
         apply_trust_delta(agent_b.trust, agent_b.daily_trust_gain, agent_a.id, 6)
 
-        g_lbl = RESOURCE_LABELS.get(give_res, give_res)
-        w_lbl = RESOURCE_LABELS.get(want_res, want_res)
+        g_lbl = get_resource_label(give_res)
+        w_lbl = get_resource_label(want_res)
         return True, f"Бартер: {agent_a.name} отдал(а) {g_lbl}×{give_qty} ↔ {agent_b.name} отдал(а) {w_lbl}×{want_qty}."
 
     @staticmethod
@@ -395,13 +398,13 @@ class EconomyLedger:
             return False, "Скафандр полностью исправен"
         cost, restore, is_overhaul = self.suit_repair_cost(suit)
         if not self._pay_cost(day, agent, cost, f"Ремонт {suit.name}", allow_storage=True):
-            need_txt = ", ".join(f"{RESOURCE_LABELS.get(k, k)}×{v}" for k, v in cost.items())
+            need_txt = ", ".join(f"{get_resource_label(k)}×{v}" for k, v in cost.items())
             return False, f"Не хватает ресурсов на ремонт скафандра ({need_txt})"
 
         suit.integrity = min(100.0, suit.integrity + restore)
         suit.filter_charge = min(100.0, suit.filter_charge + restore + 10.0)
         kind_txt = "Капремонт сломанного" if is_overhaul else "Починка"
-        cost_txt = ", ".join(f"{RESOURCE_LABELS.get(k, k)}×{v}" for k, v in cost.items())
+        cost_txt = ", ".join(f"{get_resource_label(k)}×{v}" for k, v in cost.items())
         return True, f"{kind_txt} {suit.name} ({cost_txt}) → прочность {int(suit.integrity)}%!"
 
     # === 7. Склад, лут, ремонт генератора, контейнеры ===

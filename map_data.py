@@ -92,6 +92,64 @@ ROOMS: List[RoomDef] = [
 
 ROOM_BY_ID: Dict[str, RoomDef] = {r.id: r for r in ROOMS}
 
+ROOM_NAMES_EN: Dict[str, str] = {
+    "room_eng": "Victor's Room",
+    "room_stalker": "Fox's Room",
+    "room_medic": "Alice's Room",
+    "room_hacker": "Cat's Room",
+    "room_qm": "Mark's Room",
+    "room_guard": "Thunder's Room",
+    "generator": "Generator",
+    "common": "Common Hall • Barter & Food",
+    "medbay": "Medbay",
+    "airlock": "Airlock • Suits",
+    "poi_forest": "Grove (Wood)",
+    "poi_market": "Supermarket",
+    "poi_quarry": "Quarry (Stone)",
+    "poi_pharmacy": "Pharmacy & Textiles",
+    "poi_iron_vein": "Iron Vein",
+    "poi_convoy": "Scrapyard / Convoy",
+    "poi_military": "Military Outpost",
+    "wasteland": "Wasteland",
+}
+
+DOOR_NAMES_EN: Dict[str, str] = {
+    "door_eng": "Victor's Door",
+    "door_stalker": "Fox's Door",
+    "door_medic": "Alice's Door",
+    "door_hacker": "Cat's Door",
+    "door_qm": "Mark's Door",
+    "door_guard": "Thunder's Door",
+    "door_gen": "Generator Entrance",
+    "door_medbay": "Medbay Entrance",
+    "door_airlock_in": "Inner Airlock",
+    "door_airlock_out": "Outer Blast Hatch",
+}
+
+
+def get_room_name(room_id: str, lang: Optional[str] = None) -> str:
+    from i18n import get_lang
+    use_en = (lang or get_lang()) == "en"
+    if use_en:
+        if room_id in ROOM_NAMES_EN:
+            return ROOM_NAMES_EN[room_id]
+        return ROOM_BY_ID[room_id].name if room_id in ROOM_BY_ID else room_id
+    if room_id == "wasteland":
+        return "Пустошь"
+    return ROOM_BY_ID[room_id].name if room_id in ROOM_BY_ID else room_id
+
+
+def get_door_name(door_id: str, lang: Optional[str] = None) -> str:
+    from i18n import get_lang
+    use_en = (lang or get_lang()) == "en"
+    if use_en and door_id in DOOR_NAMES_EN:
+        return DOOR_NAMES_EN[door_id]
+    for d in INITIAL_DOORS:
+        if d.id == door_id:
+            return d.name
+    return door_id
+
+
 INITIAL_DOORS: List[DoorDef] = [
     # Личные двери (доступ ТОЛЬКО владельцу!)
     DoorDef("door_eng", "Дверь Виктора", 5, 9, owner_id="eng"),
@@ -272,7 +330,7 @@ class WorldMap:
             "rooms": [
                 {
                     "id": r.id,
-                    "name": r.name,
+                    "name": get_room_name(r.id),
                     "x1": r.x1, "y1": r.y1, "x2": r.x2, "y2": r.y2,
                     "zone": r.zone,
                     "color": r.color,

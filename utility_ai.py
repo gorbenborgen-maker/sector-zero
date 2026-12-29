@@ -8,7 +8,10 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Tuple
 
+from i18n import tr
 from config import (
+    get_build_name,
+    get_resource_label,
     BUILD_RECIPES,
     BUNKER_PROJECTS,
     COOK_RATIONS_COST,
@@ -122,7 +125,7 @@ def choose_autonomous_goal(
 ) -> Tuple[str, Optional[str], str]:
     """Возвращает (goal_type, target_id, human_label)."""
     if not agent.alive or agent.exiled:
-        return ("idle", None, "Неактивен")
+        return ("idle", None, tr("Неактивен", "Idle"))
 
     my_suit = suits.get(agent.suit_id) if agent.suit_id else None
 
@@ -138,33 +141,33 @@ def choose_autonomous_goal(
             suit_bad = my_suit is None or (has_spare_filters and my_suit.filter_charge < 18) or my_suit.integrity < 22.0
             rad_abort = 48.0 if not has_spare_filters else 52.0
         if storm_active or suit_bad or agent.hp < 52 or agent.radiation > rad_abort or phase == "night" or agent.energy < 24:
-            return ("return_airlock", "airlock", "Бережёт жизнь — срочно в шлюз")
+            return ("return_airlock", "airlock", tr("Бережёт жизнь — срочно в шлюз", "Preserving life — rushing to airlock"))
         # Подбор сброшенного Богом аирдропа в Пустоши — главный приоритет снаружи!
         gd_out = _nearest_drop(agent, ground_drops)
         if gd_out is not None:
-            return ("pickup_drop", gd_out.id, f"Идёт к аирдропу: {gd_out.label}")
+            return ("pickup_drop", gd_out.id, tr(f"Идёт к аирдропу: {gd_out.label}", f"Heading to airdrop: {gd_out.label}"))
         # Продолжаем активную охоту на монстра в Пустоши!
         if agent.target_monster_id:
             mob = next((m for m in monsters if m.id == agent.target_monster_id and m.alive), None)
             if mob:
-                return ("hunt_monster", mob.id, f"Охотится на {mob.name} (T{mob.tier})")
+                return ("hunt_monster", mob.id, tr(f"Охотится на {mob.name} (T{mob.tier})", f"Hunting {mob.name} (T{mob.tier})"))
         # Подбор лута с тела погибшего в Пустоши
         if corpses:
             cp = next((c for c in corpses.values() if c.x >= 30 and sum(c.loot.values()) > 0), None)
             if cp is not None:
-                return ("loot_corpse", cp.id, f"Забирает лут с тела ({cp.name})")
+                return ("loot_corpse", cp.id, tr(f"Забирает лут с тела ({cp.name})", f"Looting body ({cp.name})"))
         # Продолжаем активную добычу ресурсов в точке Пустоши!
         if agent.target_poi and agent.target_poi in pois and sum(pois[agent.target_poi]["loot"].values()) > 0:
-            return ("expedition", agent.target_poi, f"Добывает ресурсы: {pois[agent.target_poi]['name']}")
+            return ("expedition", agent.target_poi, tr(f"Добывает ресурсы: {pois[agent.target_poi]['name']}", f"Scavenging: {pois[agent.target_poi]['name']}"))
         # Если миссия снаружи завершена — возвращаемся в шлюз сдать скафандр (и не бродим в нём по бункеру!)
-        return ("return_airlock", "airlock", "Возвращается с вылазки в шлюз")
+        return ("return_airlock", "airlock", tr("Возвращается с вылазки в шлюз", "Returning from expedition to airlock"))
 
     # 2. АНТИ-ЛУП СКАФАНДРА: если агент ВНУТРИ и уже надел скафандр:
     #    - если скафандр исправен, шлюз ОТКРЫТ и у него есть цель снаружи -> ПРОДОЛЖАЕТ ВЫХОД, не снимает!
     #    - если шлюз заклинен или цель пропала или ночь/буря -> чинит (если надо) и ставит на стойку!
     if agent.suit_id and not agent.is_outside():
         if my_suit and my_suit.integrity < SUIT_REPAIR_TRIGGER_INTEGRITY and _can_afford_suit_repair(agent, my_suit, storage):
-            return ("repair_suit", "airlock", "Чинит скафандр ресурсами")
+            return ("repair_suit", "airlock", tr("Чинит скафандр ресурсами", "Repairing hazmat suit with materials"))
 
         no_intact_suits = not any(su.integrity > 5.0 for su in suits.values())
         no_repair_mats = storage.get("iron", 0) < 1 or storage.get("cloth", 0) < 1
@@ -184,28 +187,28 @@ def choose_autonomous_goal(
         # КРИТИЧЕСКИЙ ФИКС v10: если в Пустоши лежит аирдроп, не снимаем скафандр — выходим за ним!
         gd_in = _nearest_drop(agent, ground_drops)
         if can_go_out and gd_in is not None:
-            return ("pickup_drop", gd_in.id, f"Выходит за аирдропом: {gd_in.label}")
+            return ("pickup_drop", gd_in.id, tr(f"Выходит за аирдропом: {gd_in.label}", f"Heading out for airdrop: {gd_in.label}"))
         if can_go_out and agent.target_monster_id:
             mob = next((m for m in monsters if m.id == agent.target_monster_id and m.alive), None)
             if mob:
-                return ("hunt_monster", mob.id, f"Выходит на охоту: {mob.name}")
+                return ("hunt_monster", mob.id, tr(f"Выходит на охоту: {mob.name}", f"Heading out to hunt: {mob.name}"))
         if can_go_out and agent.target_poi and agent.target_poi in pois:
-            return ("expedition", agent.target_poi, f"Выходит в Пустошь: {pois[agent.target_poi]['name']}")
+            return ("expedition", agent.target_poi, tr(f"Выходит в Пустошь: {pois[agent.target_poi]['name']}", f"Heading to wasteland: {pois[agent.target_poi]['name']}"))
 
         if agent.room == "airlock":
-            return ("drop_suit", "airlock", "Ставит скафандр на стойку")
-        return ("return_airlock", "airlock", "Несёт скафандр в шлюз")
+            return ("drop_suit", "airlock", tr("Ставит скафандр на стойку", "Storing hazmat suit on rack"))
+        return ("return_airlock", "airlock", tr("Несёт скафандр в шлюз", "Carrying suit back to airlock"))
 
     # 3. Если в шлюзе есть изношенный/сломанный скафандр и хватает ресурсов -> чиним! (закон suit_first повышает порог до 88%)
     repair_thresh = 88.0 if "suit_first" in set(active_laws or []) else SUIT_REPAIR_TRIGGER_INTEGRITY
     for s in suits.values():
         if s.in_bunker and not s.owner_id and s.integrity < repair_thresh:
             if _can_afford_suit_repair(agent, s, storage):
-                return ("repair_suit", "airlock", "Идёт чинить скафандр в шлюз")
+                return ("repair_suit", "airlock", tr("Идёт чинить скафандр в шлюз", "Going to airlock to repair suit"))
 
     # 4. Изучение найденного обрывка чертежа (открывает рецепты из 1000!)
     if agent.inventory.get("blueprint_scrap", 0) >= 1:
-        return ("study_blueprint", agent.private_room, "Изучает обрывок чертежа")
+        return ("study_blueprint", agent.private_room, tr("Изучает обрывок чертежа", "Studying blueprint scrap"))
 
     # 4b. Каскадные нервные срывы RimWorld при стрессе >= 80
     if agent.stress >= HIGH_STRESS_THRESHOLD:
@@ -219,32 +222,32 @@ def choose_autonomous_goal(
             None,
         )
         if rival is not None:
-            return ("panic_scuffle", rival.id, f"Нервный срыв: стычка с {rival.name}!")
+            return ("panic_scuffle", rival.id, tr(f"Нервный срыв: стычка с {rival.name}!", f"Breakdown: scuffle with {rival.name}!"))
         if agent.hunger > 45 and storage.get("rations", 0) >= 2:
-            return ("break_binge", "common", "Нервный срыв: обжорство на складе!")
+            return ("break_binge", "common", tr("Нервный срыв: обжорство на складе!", "Breakdown: bingeing at storage!"))
         if agent.built_items and agent.stress >= 90.0:
-            return ("break_vandal", agent.private_room, "Нервный срыв: крушит мебель!")
+            return ("break_vandal", agent.private_room, tr("Нервный срыв: крушит мебель!", "Breakdown: smashing furniture!"))
         if agent.energy < 45:
-            return ("break_catatonic", agent.room, "Кататонический ступор!")
-        return ("panic_calm", agent.private_room, "Паникует — пытается успокоиться")
+            return ("break_catatonic", agent.room, tr("Кататонический ступор!", "Catatonic breakdown!"))
+        return ("panic_calm", agent.private_room, tr("Паникует — пытается успокоиться", "Panicking — trying to calm down"))
 
     # 4c. Подбор лута с тела погибшего внутри бункера
     if corpses:
         cp_in = next((c for c in corpses.values() if c.x < 30 and sum(c.loot.values()) > 0), None)
         if cp_in is not None:
-            return ("loot_corpse", cp_in.id, f"Собирает вещи погибшего ({cp_in.name})")
+            return ("loot_corpse", cp_in.id, tr(f"Собирает вещи погибшего ({cp_in.name})", f"Recovering gear from {cp_in.name}"))
 
     laws = set(active_laws or [])
     # 5. Сон при низкой энергии, ночью или при законе Комендантский час
     if agent.energy < 30 or (phase == "night" and (agent.energy < 80 or "curfew" in laws)):
-        lbl = "Спит на кровати" if "bed" in agent.built_items else "Спит на бетоне (нет кровати)"
+        lbl = tr("Спит на кровати", "Sleeping in bed") if "bed" in agent.built_items else tr("Спит на бетоне (нет кровати)", "Sleeping on concrete (no bed)")
         return ("sleep", agent.private_room, lbl)
 
     # 5b. Устранение радиационной утечки в бункере (чтобы утечка не висела вечно!)
     if room_leaks and agent.hp > 50 and agent.radiation < 60:
         leak_rid = next((rid for rid, val in room_leaks.items() if val >= 1.0 and rid != "wasteland"), None)
         if leak_rid and (agent.id == "eng" or room_leaks[leak_rid] >= 6.0):
-            return ("seal_leak", leak_rid, "Устраняет утечку радиации")
+            return ("seal_leak", leak_rid, tr("Устраняет утечку радиации", "Sealing radiation leak"))
 
     # 6. Медблок при ранении или радиации (учитывает лимит бесплатного лечения при 0 антирада/аптечек!)
     has_ar = storage.get("antirad", 0) > 0
@@ -252,7 +255,7 @@ def choose_autonomous_goal(
     need_med_rad = (agent.radiation >= 34 and has_ar) or (agent.radiation >= 42)
     need_med_hp = (agent.hp < 62 and has_mk) or (agent.hp < 52)
     if need_med_rad or need_med_hp:
-        return ("medbay", "medbay", "Идёт лечиться в Медблок")
+        return ("medbay", "medbay", tr("Идёт лечиться в Медблок", "Heading to Medbay for treatment"))
 
     # 7. Обмен продукции на еду/воду в Раздатчике (с защитой от голодного софт-лока work_for_food!)
     craft_mats_total = sum(
@@ -263,13 +266,13 @@ def choose_autonomous_goal(
     work_ok = ("work_for_food" not in laws) or (agent.goods_produced_total > 0 or len(agent.built_items) > 0) or starving_override
     dispenser_has_stock = storage.get("rations", 0) >= 1 or storage.get("water", 0) >= 1
     if work_ok and dispenser_has_stock and agent.inventory.get("goods", 0) >= 1 and (agent.hunger > 35 or agent.thirst > 35 or agent.inventory.get("rations", 0) == 0 or agent.inventory.get("water", 0) == 0):
-        return ("exchange_food_water", "common", "Меняет товары на еду/воду со склада")
+        return ("exchange_food_water", "common", tr("Меняет товары на еду/воду со склада", "Exchanging goods for food/water"))
 
     # 7a. Аварийный паёк со склада при остром голоде/жажде, если нет товаров для обмена (иначе смерть при полном складе!)
     need_emerg_food = agent.hunger >= 75 and agent.inventory.get("rations", 0) == 0 and storage.get("rations", 0) >= 1
     need_emerg_water = agent.thirst >= 75 and agent.inventory.get("water", 0) == 0 and storage.get("water", 0) >= 1
     if work_ok and (need_emerg_food or need_emerg_water):
-        return ("emergency_ration", "common", "Берёт аварийный паёк со склада")
+        return ("emergency_ration", "common", tr("Берёт аварийный паёк со склада", "Taking emergency ration from storage"))
 
     # 7b. Добыча воды очисткой сырья (резервируем 2 угля на генератор, если топливо на нуле и жажда не критическая!)
     coal_gen_reserve = 2 if storage.get("fuel", 0) == 0 else 0
@@ -287,12 +290,12 @@ def choose_autonomous_goal(
     if need_water:
         w_cost = WATER_PURIFY_COST_PURIFIER if has_water_purifier else WATER_PURIFY_COST_BASIC
         if _can_afford_with_coal_reserve(w_cost, agent.thirst >= 80):
-            return ("purify_water", "common", "Очищает воду из сырья")
+            return ("purify_water", "common", tr("Очищает воду из сырья", "Purifying water from raw materials"))
 
     # 7c. Приготовление/консервация пайков из сырья при нехватке еды!
     need_food = agent.hunger > 45 or (storage.get("rations", 0) <= 3 and agent.inventory.get("rations", 0) == 0)
     if need_food and _can_afford_with_coal_reserve(COOK_RATIONS_COST, agent.hunger >= 80):
-        return ("cook_rations", "common", "Готовит сухой паёк из сырья")
+        return ("cook_rations", "common", tr("Готовит сухой паёк из сырья", "Cooking dry rations from supplies"))
 
     # 7d. Борьба за ресурсы при остром голоде/жажде и пустом складе (драма!)
     desperate_food = agent.hunger > 62 and storage.get("rations", 0) <= 2 and agent.inventory.get("rations", 0) == 0
@@ -308,7 +311,7 @@ def choose_autonomous_goal(
             None,
         )
         if target_holder is not None:
-            return ("scarcity_clash", target_holder.id, f"Борется с {target_holder.name} за припасы!")
+            return ("scarcity_clash", target_holder.id, tr(f"Борется с {target_holder.name} за припасы!", f"Fighting {target_holder.name} for supplies!"))
 
     # 7e. Если в Пустоши лежит сброшенный Богом аирдроп и есть свободный скафандр — СРАЗУ бежим за ним!
     suit_allowed_now = agent.suit_ban_until_day <= current_day
@@ -326,7 +329,7 @@ def choose_autonomous_goal(
     ):
         gd_now = _nearest_drop(agent, ground_drops)
         if gd_now is not None:
-            return ("pickup_drop", gd_now.id, f"Срочно идёт за аирдропом: {gd_now.label}")
+            return ("pickup_drop", gd_now.id, tr(f"Срочно идёт за аирдропом: {gd_now.label}", f"Rushing to airdrop: {gd_now.label}"))
 
     # 7f. ПРИОРИТЕТ ВЫЖИВАНИЯ v2.1: добыча еды/воды/топлива/фильтров/ремонтного сырья РАНЬШЕ мебели и бартера!
     needs_repair_reserve = any(su.integrity < 65.0 for su in suits.values())
@@ -363,7 +366,7 @@ def choose_autonomous_goal(
         for sc_res in search_list:
             poi_sc = choose_best_poi(pois, preferred_res=sc_res)
             if poi_sc and pois[poi_sc]["loot"].get(sc_res, 0) > 0:
-                return ("expedition", poi_sc, f"Срочно добывает {sc_res}: {pois[poi_sc]['name']}")
+                return ("expedition", poi_sc, tr(f"Срочно добывает {get_resource_label(sc_res)}: {pois[poi_sc]['name']}", f"Urgently scavenging {get_resource_label(sc_res)}: {pois[poi_sc]['name']}"))
 
     # 8. ПРЯМОЙ БАРТЕР с соседом (с анти-луп кулдауном!)
     need_mat = needed_material_for_agent(agent, storage)
@@ -376,7 +379,7 @@ def choose_autonomous_goal(
             need_other = needed_material_for_agent(other, storage)
             deal = EconomyLedger.find_mutual_barter(agent, other, need_mat, need_other)
             if deal is not None:
-                return ("barter", other.id, f"Идёт на бартер с {other.name}")
+                return ("barter", other.id, tr(f"Идёт на бартер с {other.name}", f"Going to barter with {other.name}"))
 
     # 9. Строительство мебели в личной комнате (с резервом iron>=2, cloth>=2 на ремонт скафандров!)
     nf = next_desired_furniture(agent)
@@ -391,13 +394,13 @@ def choose_autonomous_goal(
         can_build = all(_avail_for_build(k) >= v for k, v in rec["cost"].items())
         if can_build:
             label = agent.station_name if nf == "station" else rec["name"]
-            return (f"build:{nf}", agent.private_room, f"Строит «{label}» в комнате")
+            return (f"build:{nf}", agent.private_room, tr(f"Строит «{get_build_name(nf)}» в комнате", f"Building {get_build_name(nf)} in room"))
 
     # 9b. Вклад в глобальный проект «Радиомаяк эвакуации» (финальная цель бункера!)
     if beacon_needed and (active_quest_id == "q5_beacon_escape" or "beacon_priority" in laws or "workbench" in agent.built_items or agent.strategy_focus == "beacon"):
         for b_res, b_rem in beacon_needed.items():
             if b_rem > 0 and agent.inventory.get(b_res, 0) >= 1:
-                return (f"beacon:{b_res}", "common", f"Собирает Радиомаяк ({b_res})")
+                return (f"beacon:{b_res}", "common", tr(f"Собирает Радиомаяк ({get_resource_label(b_res)})", f"Building Evacuation Beacon ({get_resource_label(b_res)})"))
 
     # 9c. Вклад в коллективные проекты бункера (Водоочиститель, Арсенал шлюза)
     if projects_needed and (active_quest_id in ("q3_clean_water", "q4_armory_or_craft") or "bed" in agent.built_items or "beacon_priority" in laws):
@@ -405,7 +408,7 @@ def choose_autonomous_goal(
             pname = BUNKER_PROJECTS.get(pid, {}).get("name", pid)
             for p_res, p_rem in p_need.items():
                 if p_rem > 0 and agent.inventory.get(p_res, 0) >= 1:
-                    return (f"project:{pid}:{p_res}", "common", f"Строит «{pname}» ({p_res})")
+                    return (f"project:{pid}:{p_res}", "common", tr(f"Строит «{pname}» ({get_resource_label(p_res)})", f"Building {pname} ({get_resource_label(p_res)})"))
 
     # 10. Крафт предмета из каталога 1000 рецептов (оружие/броня/товары)
     craftable = find_craftable_recipe(
@@ -416,11 +419,11 @@ def choose_autonomous_goal(
         prefer_category="armor" if (agent.strategy_focus == "armor_first" and agent.armor_bonus < 6) else ("weapons" if agent.weapon_bonus < 6 else ("armor" if agent.armor_bonus < 4 else None)),
     )
     if craftable:
-        return (f"craft:{craftable['id']}", agent.private_room, f"Крафтит «{craftable['name']}»")
+        return (f"craft:{craftable['id']}", agent.private_room, tr(f"Крафтит «{craftable['name']}»", f"Crafting T{craftable.get('tier', 1)} item ({craftable['id']})"))
 
     # 11. Ремонт генератора
     if (generator_integrity < 65 or not power_on) and (agent.id == "eng" or generator_integrity < 40):
-        return ("repair", "generator", "Чинит генератор")
+        return ("repair", "generator", tr("Чинит генератор", "Repairing generator"))
 
     # 12. Вылазка в Пустошь (целый скафандр > 5% либо аварийный выход при полном дефиците ремонта)
     suit_allowed = agent.suit_ban_until_day <= current_day
@@ -439,7 +442,7 @@ def choose_autonomous_goal(
         # Если в Пустоши лежит аирдроп от Бога — главный приоритет на его подбор!
         gd = _nearest_drop(agent, ground_drops)
         if gd is not None:
-            return ("pickup_drop", gd.id, f"Идёт за аирдропом: {gd.label}")
+            return ("pickup_drop", gd.id, tr(f"Идёт за аирдропом: {gd.label}", f"Heading to airdrop: {gd.label}"))
         # При дефиците топлива, воды, еды или угля приоритетно идём добывать нужное!
         scarcity_order = []
         if storage.get("fuel", 0) <= 3:
@@ -451,16 +454,16 @@ def choose_autonomous_goal(
         for sc_res in scarcity_order:
             poi_sc = choose_best_poi(pois, preferred_res=sc_res)
             if poi_sc and pois[poi_sc]["loot"].get(sc_res, 0) > 0:
-                return ("expedition", poi_sc, f"Срочно ищет припасы: {pois[poi_sc]['name']}")
+                return ("expedition", poi_sc, tr(f"Срочно ищет припасы: {pois[poi_sc]['name']}", f"Urgently scavenging: {pois[poi_sc]['name']}"))
         # Охотятся боевые роли или те, кто уже построил кровать+верстак; остальные сначала добывают сырьё!
         want_hunt = (active_quest_id == "q2_wasteland_purge" and agent.hp > 68) or agent.strategy_focus == "hunt" or agent.id in ("guard", "stalker") or ("workbench" in agent.built_items and len(agent.unlocked_recipes) < 40)
         mob = choose_best_monster(agent, monsters) if want_hunt else None
         if mob is not None:
-            return ("hunt_monster", mob.id, f"Охотится на {mob.name} (T{mob.tier})")
+            return ("hunt_monster", mob.id, tr(f"Охотится на {mob.name} (T{mob.tier})", f"Hunting {mob.name} (T{mob.tier})"))
 
         poi = choose_best_poi(pois, preferred_res=need_mat)
         if poi:
-            return ("expedition", poi, f"Добывает ресурсы: {pois[poi]['name']}")
+            return ("expedition", poi, tr(f"Добывает ресурсы: {pois[poi]['name']}", f"Scavenging: {pois[poi]['name']}"))
 
     # 13. Ожидание / общение в Общем зале
-    return ("patrol_common", "common", "Общается в Общем зале")
+    return ("patrol_common", "common", tr("Общается в Общем зале", "Socializing in Common Hall"))

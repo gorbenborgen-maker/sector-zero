@@ -353,6 +353,13 @@ async def api_get_lang():
 @app.post("/api/lang")
 async def api_set_lang(req: LangReq):
     chosen = set_lang(req.lang)
+    engine.apply_language(chosen)
+    full_state = engine.get_client_state(full=True)
+    for ws in list(ws_clients):
+        try:
+            await ws.send_json(full_state)
+        except Exception:
+            ws_clients.discard(ws)
     return {"lang": chosen}
 
 
