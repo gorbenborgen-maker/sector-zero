@@ -1,0 +1,2353 @@
+"""Главный игровой движок SECTOR ZERO v2:
+- 6 пустых личных комнат (доступ только владельцу) + строительство мебели
+- 1000 рецептов крафта (20 на старте + 980 через обрывки чертежей с монстров и лута)
+- Монстры Пустоши (4 тира) с дропом обрывков чертежей и ресурсов + износ скафандра
+- Балансная поломка и ремонт скафандра ЗА РЕСУРСЫ (железо+ткань / капремонт +электроника)
+- Прямой БАРТЕР между жителями (без валюты, с анти-лупом)
+- Анти-луп шлюза и скафандра (при снятии блокировки шлюза жители сразу снова выходят!)
+- Два отдельных лог-файла: logs/errors.log и logs/thoughts_and_dialogs.log
+"""
+from __future__ import annotations
+
+import asyncio
+import copy
+import math
+import random
+import time
+import traceback
+from typing import Any, Awaitable, Callable, Dict, List, Optional
+
+from anti_cheat import (
+    apply_trust_delta,
+    can_start_private_talk,
+    sanitize_text,
+    validate_agent_action,
+)
+from config import (
+    AGENT_TEMPLATES,
+    ANTIRAD_VALUE,
+    BUILD_RECIPES,
+    BUNKER_PROJECTS,
+    DAILY_FILTER_BUNKER,
+    DAILY_FUEL_BUNKER,
+    DEHYDRATION_HP_LOSS,
+    FILTER_DRAIN_PER_SEC,
+    HIGH_STRESS_THRESHOLD,
+    INITIAL_STORAGE,
+    INITIAL_SUITS,
+    MAX_ACTIVE_MONSTERS,
+    MEDKIT_VALUE,
+    MEMORY_NOTES_MAX_KEEP,
+    MONSTER_RESPAWN_SEC,
+    MONSTER_TEMPLATES,
+    PHASE_DURATIONS,
+    PHASE_ORDER,
+    POI_REGEN_CAP,
+    POI_REGEN_INTERVAL_SEC,
+    PHYSICS_TPS,
+    PRIVATE_TALK_MAX_MESSAGES,
+    RAD_SICKNESS_HP_LOSS,
+    RAD_SICKNESS_THRESHOLD,
+    RAD_SLOW_THRESHOLD,
+    REPAIR_AMOUNT,
+    RESOURCE_KEYS,
+    RESOURCE_LABELS,
+    STARVATION_HP_LOSS,
+    STORM_RAD_MULTIPLIER,
+    SUIT_WEAR_PER_SEC_NORMAL,
+    SUIT_WEAR_PER_SEC_STORM,
+    TICK_DT,
+    VISION_RADIUS_TILES,
+)
+from crafting_catalog import CRAFTING_CATALOG, DEFAULT_UNLOCKED_IDS
+from economy import EconomyLedger, generate_initial_containers
+from llm_brain import LLMBrain, is_repetitive
+from logger_io import SimFileLogger
+from map_data import INITIAL_POIS, ROOM_BY_ID, WorldMap
+from god_director import GodDirector
+from i18n import get_lang
+from models import AgentState, Container, CorpseLoot, GroundDrop, Monster, Rumor, Suit
+from pathfinding import astar
+from save_db import SaveDatabase
+from utility_ai import choose_autonomous_goal, needed_material_for_agent
+
+PHASE_LABELS = {
+    "morning": "Утро",
+    "day": "День",
+    "evening": "Вечер",
+    "night": "Ночь",
+}
+
+BEACON_STAGES = [
+    {"stage": 1, "name": "Каркас и антенна", "need": {"iron": 5, "copper": 3, "wood": 4}},
+    {"stage": 2, "name": "Энергоядро", "need": {"electronics": 4, "coal": 4, "scrap": 5}},
+    {"stage": 3, "name": "Квантовый передатчик", "need": {"crystal": 3, "electronics": 3, "goods": 4}},
+]
+
+BUNKER_LAWS: Dict[str, Dict[str, str]] = {
+    "work_for_food": {"name": "Трудовая повинность", "desc": "Без добычи/крафта — нет доступа к еде."},
+    "beacon_priority": {"name": "Приоритет Радиомаяка", "desc": "Сборка Радиомаяка важнее личного комфорта."},
+    "curfew": {"name": "Комендантский час", "desc": "Ночью все жители обязаны спать в своих комнатах."},
+    "suit_first": {"name": "Сначала скафандры", "desc": "Ремонт скафандров получает высший приоритет."},
+    "open_barter": {"name": "Свободный бартер", "desc": "Поощряет обмен ресурсами и поднимает Надежду."},
+}
+
+
+class SectorZeroEngine:
+    def __init__(self, db: SaveDatabase, brain: LLMBrain) -> None:
+        self.db = db
+        self.brain = brain
+        self.logger = SimFileLogger()
+        self.world = WorldMap()
+        self.ledger = EconomyLedger(INITIAL_STORAGE)
+        self.timeline_id = "1"
+        self.day = 1
+        self.phase_idx = 0
+        self.phase_elapsed = 0.0
+        self.paused = False
+        self.speed_mult = 1.0
+
+        self.power_on = True
+        self.blackout_timer = 0.0
+        self.oxygen = 100.0
+        self.generator_integrity = 100.0
+        self.storm_active = False
+        self.storm_timer = 0.0
+        self.room_leaks: Dict[str, float] = {}
+        self.stranger_event: Optional[Dict[str, Any]] = None
+
+        self.suits: Dict[str, Suit] = {}
+        self.pois: Dict[str, Dict] = {}
+        self.containers: Dict[str, Container] = {}
+        self.monsters: Dict[str, Monster] = {}
+        self.agents: Dict[str, AgentState] = {}
+        self.corpses: Dict[str, CorpseLoot] = {}
+        self.ground_drops: Dict[str, GroundDrop] = {}
+        self.resource_history: List[Dict[str, Any]] = []
+        self.floating_texts: List[Dict[str, Any]] = []
+        self.sound_events: List[Dict[str, Any]] = []
+        self.milestones: List[Dict[str, Any]] = []
+        self.pending_incident: Optional[Dict[str, Any]] = None
+        self.last_council: Optional[Dict[str, Any]] = None
+        self.beacon: Dict[str, Any] = self._new_beacon_state()
+        self.bunker_projects: Dict[str, Any] = self._new_projects_state()
+        self.council_banner_timer: float = 0.0
+        self.game_outcome: str = ""
+        self.hope: float = 55.0
+        self.discontent: float = 20.0
+        self.active_laws: List[str] = []
+        self.delayed_sabotages: List[Dict[str, Any]] = []
+        self.poisoned_dispenser: Optional[Dict[str, Any]] = None
+        self._rumor_spread_timer: float = 0.0
+        self._belief_timer: float = 0.0
+        self._fx_seq = 0
+        self.rumors: List[Rumor] = []
+        self.chat_feed: List[Dict[str, Any]] = []
+        self.event_feed: List[Dict[str, Any]] = []
+        self._rumor_seq = 0
+        self._monster_seq = 0
+        self._drop_seq = 0
+        self._corpse_seq = 0
+        self._tick_counter = 0
+        self._history_timer = 0.0
+        self.sim_time = 0.0
+        self.god = GodDirector(self)
+        self._monster_respawn_timer = 0.0
+        self._regen_timer = 0.0
+        self._barter_cooldowns: Dict[str, float] = {}
+        self._bg_tasks: set[asyncio.Task] = set()
+        self._broadcast_cb: Optional[Callable[[Dict[str, Any]], Awaitable[None]]] = None
+        self._running = False
+        self.conservation_ok = True
+        self.conservation_diffs: Dict[str, int] = {}
+
+        self.init_new_world("1")
+
+    @property
+    def phase(self) -> str:
+        return PHASE_ORDER[self.phase_idx]
+
+    def set_broadcast_callback(self, cb: Callable[[Dict[str, Any]], Awaitable[None]]) -> None:
+        self._broadcast_cb = cb
+
+    def _is_airlock_jammed(self) -> bool:
+        d_in = self.world.doors.get("door_airlock_in")
+        d_out = self.world.doors.get("door_airlock_out")
+        return bool((d_in and d_in.jammed) or (d_out and d_out.jammed))
+
+    def _spawn_monster(self, kind: Optional[str] = None) -> Monster:
+        if kind is None:
+            weights = [("rad_rat", 35), ("ghoul", 30), ("golem", 22), ("stalker_bot", 13)]
+            pool = [k for k, w in weights for _ in range(w)]
+            kind = random.choice(pool)
+        tpl = MONSTER_TEMPLATES[kind]
+        poi_id = random.choice(tpl["zones"])
+        r = ROOM_BY_ID[poi_id]
+        self._monster_seq += 1
+        mid = f"mob_{self._monster_seq}"
+        mx = float(random.randint(r.x1 + 1, max(r.x1 + 1, r.x2 - 1)))
+        my = float(random.randint(r.y1 + 1, max(r.y1 + 1, r.y2 - 1)))
+        m = Monster(
+            id=mid,
+            kind=kind,
+            name=tpl["name"],
+            tier=tpl["tier"],
+            icon=tpl["icon"],
+            color=tpl["color"],
+            x=mx,
+            y=my,
+            home_poi=poi_id,
+            hp=tpl["max_hp"],
+            max_hp=tpl["max_hp"],
+            atk=tpl["atk"],
+            suit_dmg=tpl["suit_dmg"],
+            alive=True,
+            patrol_phase=random.uniform(0, 6.28),
+        )
+        self.monsters[mid] = m
+        return m
+
+    def init_new_world(self, timeline_id: str = "1") -> None:
+        self.timeline_id = timeline_id
+        self.world = WorldMap()
+        self.ledger = EconomyLedger(INITIAL_STORAGE)
+        self.day = 1
+        self.phase_idx = 0
+        self.phase_elapsed = 0.0
+        self.paused = False
+        self.speed_mult = 1.0
+        self.power_on = True
+        self.blackout_timer = 0.0
+        self.oxygen = 100.0
+        self.generator_integrity = 100.0
+        self.storm_active = False
+        self.storm_timer = 0.0
+        self.room_leaks = {}
+        self.stranger_event = None
+        self.rumors = []
+        self.corpses = {}
+        self.ground_drops = {}
+        self.resource_history = []
+        self.floating_texts = []
+        self.sound_events = []
+        self.milestones = []
+        self.pending_incident = None
+        self.last_council = None
+        self.beacon = self._new_beacon_state()
+        self.bunker_projects = self._new_projects_state()
+        self.council_banner_timer = 0.0
+        self.game_outcome = ""
+        self.hope = 55.0
+        self.discontent = 20.0
+        self.active_laws = []
+        self.delayed_sabotages = []
+        self.poisoned_dispenser = None
+        self._rumor_spread_timer = 0.0
+        self._belief_timer = 0.0
+        self._history_timer = 0.0
+        self.sim_time = 0.0
+        self.chat_feed = []
+        self.event_feed = []
+        self.monsters = {}
+        self._barter_cooldowns = {}
+
+        self.suits = {
+            s["id"]: Suit(id=s["id"], name=s["name"], integrity=s["integrity"], filter_charge=s["filter_charge"])
+            for s in INITIAL_SUITS
+        }
+        self.pois = copy.deepcopy(INITIAL_POIS)
+        self.containers = generate_initial_containers()
+
+        # Спавним стартовых монстров в Пустоши (все 4 тира)
+        for kind in ("rad_rat", "rad_rat", "ghoul", "ghoul", "golem", "stalker_bot"):
+            self._spawn_monster(kind)
+
+        # Спавним 6 жителей в их ПУСТЫХ личных комнатах (только 20 базовых рецептов открыто!)
+        self.agents = {}
+        traits_pool = ["saboteur", "hoarder", "paranoid", "altruist", "none", "none"]
+        random.shuffle(traits_pool)
+
+        for idx, tpl in enumerate(AGENT_TEMPLATES):
+            pr = ROOM_BY_ID[tpl["private_room"]]
+            a = AgentState(
+                id=tpl["id"],
+                name=tpl["name"],
+                role=tpl["role"],
+                station_name=tpl["station_name"],
+                private_room=tpl["private_room"],
+                color=tpl["color"],
+                hair=tpl["hair"],
+                x=float(pr.anchor[0]),
+                y=float(pr.anchor[1]),
+                room=tpl["private_room"],
+                hidden_trait=traits_pool[idx],
+                inventory=dict(tpl.get("start_inventory", {})),
+                private_stash=dict(tpl.get("start_stash", {})),
+                built_items=[],
+                unlocked_recipes=list(DEFAULT_UNLOCKED_IDS),
+                temperature=tpl["temperature"],
+                speed=tpl["speed"],
+                outside_speed_mult=tpl["outside_speed_mult"],
+                repair_cost_mult=tpl["repair_cost_mult"],
+                filter_drain_mult=tpl["filter_drain_mult"],
+                rad_mult=tpl["rad_mult"],
+                combat_mult=tpl["combat_mult"],
+                stress_mult=tpl["stress_mult"],
+                heal_mult=tpl["heal_mult"],
+                persona=tpl["persona"],
+                goal=tpl["goal"],
+            )
+            self.agents[a.id] = a
+
+        for a in self.agents.values():
+            for b in self.agents.values():
+                if a.id != b.id:
+                    a.trust[b.id] = random.randint(-5, 10)
+
+        cids = list(self.containers.keys())
+        random.shuffle(cids)
+        if "hacker" in self.agents:
+            for cid in cids[:2]:
+                self.agents["hacker"].known_codes[cid] = self.containers[cid].code
+        if "eng" in self.agents and len(cids) > 2:
+            self.agents["eng"].known_codes[cids[2]] = self.containers[cids[2]].code
+
+        self.ledger.snapshot_initial_total(self.agents, self.pois, self.containers)
+        self.conservation_ok, self.conservation_diffs = self.ledger.verify_conservation(self.agents, self.pois, self.containers, corpses=self.corpses, ground_drops=self.ground_drops)
+
+        self.db.ensure_timeline(self.timeline_id, f"Основная ветка ({self.timeline_id})", self.day, self.phase)
+        self._emit_event("system", "Система", "common", "Запуск SECTOR ZERO v2: 1000 рецептов (20 на старте), добыча сырья, монстры с чертежами, бартер и ремонт скафандра за ресурсы.")
+        self.save_checkpoint("Старт симуляции")
+
+    def _emit_event(self, kind: str, actor: str, room: str, text: str) -> None:
+        rname = (ROOM_BY_ID[room].name if room in ROOM_BY_ID else 'Пустошь') if room in ROOM_BY_ID else room
+        item = {
+            "day": self.day,
+            "phase": PHASE_LABELS[self.phase],
+            "kind": kind,
+            "actor": actor,
+            "room": rname,
+            "text": text,
+            "ts": round(time.time(), 2),
+        }
+        self.event_feed.append(item)
+        if len(self.event_feed) > 120:
+            self.event_feed = self.event_feed[-120:]
+        self.db.log_event(self.timeline_id, self.day, self.phase, kind, actor, room, text)
+        if kind in ("action", "deception", "danger"):
+            self.logger.log_barter_or_craft(self.day, PHASE_LABELS[self.phase], kind, actor, text)
+
+    def _emit_chat(self, agent: AgentState, text: str, target_name: str = "", kind: str = "say") -> None:
+        clean = sanitize_text(text, 200)
+        if not clean or is_repetitive(clean, agent.recent_lines):
+            return
+        agent.recent_lines.append(clean)
+        if len(agent.recent_lines) > 8:
+            agent.recent_lines = agent.recent_lines[-8:]
+        rname = (ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь') if agent.room in ROOM_BY_ID else agent.room
+        entry = {
+            "day": self.day,
+            "phase": PHASE_LABELS[self.phase],
+            "agent_id": agent.id,
+            "name": agent.name,
+            "role": agent.role,
+            "color": agent.color,
+            "room": rname,
+            "target": target_name,
+            "kind": kind,
+            "text": clean,
+            "ts": round(time.time(), 2),
+        }
+        self.chat_feed.append(entry)
+        if len(self.chat_feed) > 100:
+            self.chat_feed = self.chat_feed[-100:]
+        self.db.log_event(self.timeline_id, self.day, self.phase, "speech", agent.name, agent.room, clean)
+        self.logger.log_dialog(self.day, PHASE_LABELS[self.phase], agent.name, rname, clean, target=target_name)
+
+    def _spawn_bg(self, coro: Awaitable[Any]) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            coro.close()
+            return
+        task = asyncio.create_task(coro)
+        self._bg_tasks.add(task)
+        task.add_done_callback(self._bg_tasks.discard)
+
+    def _set_agent_path(self, agent: AgentState, target_room: str) -> bool:
+        rdef = ROOM_BY_ID.get(target_room)
+        if not rdef:
+            return False
+        if rdef.owner_id is not None and rdef.owner_id != agent.id:
+            return False
+        ax, ay = int(round(agent.x)), int(round(agent.y))
+        gx = max(rdef.x1, min(rdef.x2, rdef.anchor[0] + random.randint(-1, 1)))
+        gy = max(rdef.y1, min(rdef.y2, rdef.anchor[1] + random.randint(-1, 1)))
+        has_suit = agent.suit_id is not None
+        eff_power = True if (agent.is_outside() and target_room == "airlock") else self.power_on
+        path = astar((ax, ay), (gx, gy), self.world.width, self.world.height, lambda x, y: self.world.is_walkable(x, y, power_on=eff_power, has_suit=has_suit, agent_id=agent.id))
+        if path:
+            agent.path = path
+            agent.target_room = target_room
+            return True
+        return False
+
+    def _set_agent_path_xy(self, agent: AgentState, gx: int, gy: int) -> bool:
+        ax, ay = int(round(agent.x)), int(round(agent.y))
+        has_suit = agent.suit_id is not None
+        path = astar((ax, ay), (gx, gy), self.world.width, self.world.height, lambda x, y: self.world.is_walkable(x, y, power_on=self.power_on, has_suit=has_suit, agent_id=agent.id))
+        if path:
+            agent.path = path
+            return True
+        return False
+
+    def _equip_free_suit(self, agent: AgentState) -> Optional[Suit]:
+        if agent.suit_id:
+            s = self.suits.get(agent.suit_id)
+            if s and s.integrity > 5.0:
+                return s
+            return None
+        # Выбираем самый целый свободный скафандр (> 5% целостности!)
+        candidates = [s for s in self.suits.values() if s.in_bunker and not s.owner_id and s.integrity > 5.0]
+        if not candidates:
+            return None
+        candidates.sort(key=lambda s: s.integrity, reverse=True)
+        s = candidates[0]
+        s.owner_id = agent.id
+        agent.suit_id = s.id
+        if s.filter_charge < 45 and self.ledger.storage.get("filters", 0) > 0:
+            self.ledger.consume_from_storage(self.day, "filters", 1, f"Фильтр для {agent.name}")
+            s.filter_charge = 100.0
+        self._emit_event("action", agent.name, "airlock", f"Надел(а) {s.name} (прочность {int(s.integrity)}%).")
+        return s
+
+    def _drop_suit(self, agent: AgentState) -> None:
+        if not agent.suit_id:
+            return
+        s = self.suits.get(agent.suit_id)
+        if s:
+            s.owner_id = None
+            s.in_bunker = True
+        agent.suit_id = None
+        agent.target_poi = None
+        agent.target_monster_id = None
+        # Сдача общебункерных припасов на склад при возврате из Пустоши (100% Ledger OK!)
+        deposited = []
+        for bk in ("fuel", "filters", "medkits", "antirad"):
+            qty = agent.inventory.get(bk, 0)
+            if qty > 0:
+                agent.inventory[bk] = 0
+                del agent.inventory[bk]
+                self.ledger.storage[bk] = self.ledger.storage.get(bk, 0) + qty
+                deposited.append(f"{RESOURCE_LABELS.get(bk, bk)}×{qty}")
+        # Не-крысы сдают излишки еды/воды (>1 шт.) на общий склад
+        if agent.hidden_trait != "hoarder":
+            for fk in ("rations", "water"):
+                qty = agent.inventory.get(fk, 0)
+                if qty > 1:
+                    give = qty - 1
+                    agent.inventory[fk] = 1
+                    self.ledger.storage[fk] = self.ledger.storage.get(fk, 0) + give
+                    deposited.append(f"{RESOURCE_LABELS.get(fk, fk)}×{give}")
+        if deposited:
+            self._emit_event("action", agent.name, "airlock", f"Сдал(а) на общий склад: {', '.join(deposited)}.")
+
+    def _start_work(self, agent: AgentState, kind: str, label: str, icon: str, duration: float) -> None:
+        agent.work_kind = kind
+        agent.work_label = label
+        agent.activity = label
+        agent.activity_icon = icon
+        agent.work_duration = max(0.8, duration)
+        agent.work_progress = 0.01
+        agent.path = []
+
+    def _finish_work(self, agent: AgentState) -> None:
+        kind = agent.work_kind
+        agent.work_kind = ""
+        agent.work_label = ""
+        agent.work_progress = 0.0
+        agent.work_duration = 0.0
+
+        if kind.startswith("build:"):
+            item_key = kind.split(":", 1)[1]
+            ok, msg = self.ledger.build_furniture(self.day, agent, item_key)
+            if ok:
+                self._emit_event("action", agent.name, agent.room, msg)
+                agent.memory_notes.append(msg)
+                agent.memory_notes = agent.memory_notes[-MEMORY_NOTES_MAX_KEEP:]
+                self._add_mood_mod(agent, f"build_{item_key}", f"Построил: {BUILD_RECIPES[item_key]['name']}", 15)
+                self._adjust_hope_discontent(1.0, -0.8)
+        elif kind.startswith("craft:"):
+            rid = kind.split(":", 1)[1]
+            ok, msg = self.ledger.craft_recipe(self.day, agent, rid)
+            if ok:
+                self._emit_event("action", agent.name, agent.room, msg)
+        elif kind == "study_blueprint":
+            ok, msg = self.ledger.study_blueprint(agent)
+            if ok:
+                self._emit_event("action", agent.name, agent.room, msg)
+                agent.memory_notes.append(msg)
+                agent.memory_notes = agent.memory_notes[-MEMORY_NOTES_MAX_KEEP:]
+        elif kind == "exchange":
+            ok, msg = self.ledger.exchange_goods_for_food_water(self.day, agent)
+            if ok:
+                self._emit_event("action", agent.name, "common", msg)
+                self._eat_and_drink_from_inv(agent)
+                if self.poisoned_dispenser:
+                    pd = self.poisoned_dispenser
+                    self.poisoned_dispenser = None
+                    agent.hp = max(5.0, agent.hp - 18.0)
+                    agent.stress = min(100.0, agent.stress + 20.0)
+                    self._add_mood_mod(agent, "poisoned", "Отравленный паёк!", -20)
+                    self._adjust_hope_discontent(-8.0, 14.0)
+                    self._add_fx(agent.x, agent.y, "☠️ Отравлен!", "#ef4444")
+                    self._add_sound("alarm")
+                    self._emit_event("danger", agent.name, "common", f"☠️ {agent.name} отравился(ась) пайком из раздатчика! (-18 HP, +20 стресса)")
+                    self._emit_chat(agent, "Кха-кха... Паёк из раздатчика отравлен! Кто-то подсыпал дрянь!", kind="panic")
+                    self.pending_incident = {
+                        "kind": "poison",
+                        "suspect_id": pd.get("saboteur_id"),
+                        "reason": f"{agent.name} отравился(ась) пайком из раздатчика!",
+                    }
+        elif kind == "repair_suit":
+            suit = self.suits.get(agent.suit_id) if agent.suit_id else None
+            if not suit:
+                cands = [s for s in self.suits.values() if s.in_bunker and not s.owner_id and s.integrity < 99.0]
+                cands.sort(key=lambda s: s.integrity)
+                suit = cands[0] if cands else None
+            if suit:
+                ok, msg = self.ledger.repair_suit_with_resources(self.day, agent, suit)
+                if ok:
+                    self._emit_event("action", agent.name, "airlock", msg)
+                else:
+                    self.logger.log_error("SUIT_REPAIR", f"{agent.name}: {msg}")
+        elif kind == "sleep":
+            has_bed = "bed" in agent.built_items
+            agent.energy = min(100.0, agent.energy + (58.0 if has_bed else 24.0))
+            agent.stress = max(0.0, agent.stress - (20.0 if has_bed else 4.0))
+            agent.hp = min(100.0, agent.hp + (10.0 if has_bed else 2.0))
+            self._emit_event("action", agent.name, agent.room, "Выспался(ась) на кровати." if has_bed else "Кое-как поспал(а) на холодном бетоне.")
+            if has_bed:
+                self._add_mood_mod(agent, "sleep", "Выспался на кровати", 8)
+            else:
+                self._add_mood_mod(agent, "sleep", "Спал на бетоне", -10)
+        elif kind == "repair_gen":
+            cost = self.ledger.repair_cost(agent)
+            paid = self.ledger.consume_from_agent(agent, "scrap", cost)
+            if paid < cost:
+                paid += self.ledger.consume_from_storage(self.day, "scrap", cost - paid, f"Ремонт генератора ({agent.name})")
+            if paid > 0:
+                self.generator_integrity = min(100.0, self.generator_integrity + REPAIR_AMOUNT)
+                if self.blackout_timer <= 0:
+                    self.power_on = True
+                self._emit_event("action", agent.name, "generator", f"Починил(а) генератор (теперь {int(self.generator_integrity)}%).")
+        elif kind == "medbay":
+            if agent.radiation >= 35 and self.ledger.consume_from_storage(self.day, "antirad", 1, f"Лечение {agent.name}") > 0:
+                agent.radiation = max(0.0, agent.radiation - ANTIRAD_VALUE * agent.heal_mult)
+                self._emit_event("action", agent.name, "medbay", "Принял(а) антирад в Медблоке.")
+            elif agent.hp < 75 and self.ledger.consume_from_storage(self.day, "medkits", 1, f"Аптечка {agent.name}") > 0:
+                agent.hp = min(100.0, agent.hp + MEDKIT_VALUE * agent.heal_mult)
+                self._emit_event("action", agent.name, "medbay", "Подлечился(ась) аптечкой в Медблоке.")
+            else:
+                agent.hp = min(100.0, agent.hp + 10.0)
+        elif kind.startswith("loot:"):
+            pid = kind.split(":", 1)[1]
+            poi = self.pois.get(pid)
+            if poi:
+                need = needed_material_for_agent(agent, self.ledger.storage)
+                st = self.ledger.storage
+                for urg in ("fuel", "filters", "water", "rations"):
+                    if st.get(urg, 0) <= 4 and poi["loot"].get(urg, 0) > 0:
+                        need = urg
+                        break
+                taken = self.ledger.scavenge_poi(agent, poi, max_items=3, preferred=need)
+                if taken:
+                    desc = ", ".join(f"{RESOURCE_LABELS.get(k, k)}×{v}" for k, v in taken.items())
+                    self._emit_event("action", agent.name, pid, f"Добыл(а) в «{poi['name']}»: {desc}.")
+                if pid == "poi_military":
+                    for cid, code in list(agent.known_codes.items()):
+                        c = self.containers.get(cid)
+                        if c and not c.opened:
+                            ok, msg, deal = self.ledger.try_open_container(self.day, agent, c, code, self.agents)
+                            self._emit_event("deception" if (deal and deal.is_deception) else "action", agent.name, pid, msg)
+                            break
+            agent.target_poi = None
+        elif kind.startswith("barter:"):
+            other_id = kind.split(":", 1)[1]
+            other = self.agents.get(other_id)
+            if other and other.alive and not other.is_outside():
+                need_a = needed_material_for_agent(agent, self.ledger.storage)
+                need_b = needed_material_for_agent(other, self.ledger.storage)
+                deal = EconomyLedger.find_mutual_barter(agent, other, need_a, need_b)
+                if deal:
+                    g_res, g_qty, w_res, w_qty = deal
+                    ok, msg = self.ledger.execute_barter(self.day, agent, other, g_res, g_qty, w_res, w_qty)
+                    if ok:
+                        self._emit_event("action", agent.name, agent.room, msg)
+                        self._add_fx(agent.x, agent.y, "🤝 Бартер", "#a78bfa")
+                        self._add_sound("chime")
+                        cd = 9.0 if "open_barter" in self.active_laws else 18.0
+                        self._barter_cooldowns[agent.id] = cd
+                        self._barter_cooldowns[other.id] = cd
+        elif kind.startswith("fight:"):
+            mid = kind.split(":", 1)[1]
+            mob = self.monsters.get(mid)
+            if mob and mob.alive:
+                self._resolve_monster_combat_round(agent, mob)
+        elif kind.startswith("scuffle:"):
+            rid = kind.split(":", 1)[1]
+            rival = self.agents.get(rid)
+            agent.stress = max(0.0, agent.stress - 24.0)
+            agent.mental_break = ""
+            self._adjust_hope_discontent(-3.0, 6.0)
+            if rival and rival.alive:
+                dmg = 6.0 * agent.combat_mult
+                rival.hp = max(5.0, rival.hp - dmg)
+                rival.stress = min(100.0, rival.stress + 12.0)
+                rival.trust[agent.id] = max(-100.0, rival.trust.get(agent.id, 0.0) - 14.0)
+                agent.trust[rival.id] = max(-100.0, agent.trust.get(rival.id, 0.0) - 10.0)
+                self._emit_event("danger", agent.name, agent.room, f"Срыв от стресса! {agent.name} устроил(а) стычку с {rival.name} (-{int(dmg)} HP).")
+                self._emit_chat(agent, f"{rival.name}, не подходи ко мне! У меня нервы на пределе!", kind="panic")
+        elif kind.startswith("beacon:"):
+            res = kind.split(":", 1)[1]
+            needed = self._beacon_needed()
+            if needed.get(res, 0) > 0 and self.ledger.consume_from_agent(agent, res, 1, allow_stash=False) > 0:
+                self.beacon["delivered"][res] = self.beacon["delivered"].get(res, 0) + 1
+                self._add_sound("chime")
+                self._add_fx(agent.x, agent.y, f"📡 Маяк ({RESOURCE_LABELS.get(res, res)})", "#38bdf8")
+                self._adjust_hope_discontent(5.0, -4.0)
+                sidx = self.beacon["stage_idx"]
+                req = BEACON_STAGES[sidx]["need"]
+                stage_done = all(self.beacon["delivered"].get(k, 0) >= v for k, v in req.items())
+                if stage_done:
+                    stage_name = BEACON_STAGES[sidx]["name"]
+                    self._add_milestone("beacon", f"Радиомаяк: Этап {sidx + 1}/3 готов!", f"Завершён этап «{stage_name}».")
+                    self._emit_event("god", "Радиомаяк", "common", f"📡 Завершён этап {sidx + 1}/3 Радиомаяка («{stage_name}»)!")
+                    if sidx + 1 >= len(BEACON_STAGES):
+                        self.beacon["progress"] = 100.0
+                        self.beacon["completed"] = True
+                        self.game_outcome = "victory"
+                        self._add_milestone("victory", f"ПОБЕДА! День {self.day}", "Радиомаяк эвакуации запущен — сигнал спасения отправлен!")
+                        self._emit_event("god", "Радиомаяк", "common", f"🏆 СИГНАЛ ЭВАКУАЦИИ ОТПРАВЛЕН! Бункер спасён на День {self.day}!")
+                    else:
+                        self.beacon["stage_idx"] = sidx + 1
+                        self.beacon["delivered"] = {k: 0 for k in BEACON_STAGES[sidx + 1]["need"]}
+                        self.beacon["progress"] = round(((sidx + 1) / len(BEACON_STAGES)) * 100.0, 1)
+                else:
+                    tot_req = sum(req.values())
+                    tot_del = sum(min(req[k], self.beacon["delivered"].get(k, 0)) for k in req)
+                    self.beacon["progress"] = round(((sidx + tot_del / max(1, tot_req)) / len(BEACON_STAGES)) * 100.0, 1)
+        elif kind == "calm_down":
+            agent.stress = max(0.0, agent.stress - 30.0)
+            self._emit_event("action", agent.name, agent.room, f"{agent.name} перевёл(а) дыхание и успокоился(ась).")
+            agent.mental_break = ""
+        elif kind == "break_binge":
+            eaten = self.ledger.consume_from_storage(self.day, "rations", 2, f"Нервный срыв (обжорство): {agent.name}")
+            agent.hunger = max(0.0, agent.hunger - 55.0)
+            agent.stress = max(0.0, agent.stress - 38.0)
+            agent.mental_break = ""
+            self._add_mood_mod(agent, "binge", "Сорвался на складе еды", -8)
+            self._adjust_hope_discontent(-3.0, 7.0)
+            self._add_fx(agent.x, agent.y, f"🍔 Съел(а) {eaten} пайк.!", "#f59e0b")
+            self._emit_event("danger", agent.name, "common", f"Нервный срыв (обжорство)! {agent.name} в панике съел(а) {eaten} пайка со склада.")
+            self._emit_chat(agent, "Не могу больше терпеть... Мне нужна еда прямо сейчас!", kind="panic")
+        elif kind == "break_vandal":
+            agent.stress = max(0.0, agent.stress - 32.0)
+            agent.mental_break = ""
+            if agent.built_items:
+                broken = agent.built_items.pop()
+                bname = BUILD_RECIPES.get(broken, {}).get("name", broken)
+                self._emit_event("danger", agent.name, agent.room, f"Нервный срыв (погром)! {agent.name} разнёс(ла) «{bname}» в своей комнате.")
+            else:
+                self.generator_integrity = max(15.0, self.generator_integrity - 12.0)
+                self._emit_event("danger", agent.name, agent.room, f"Нервный срыв (погром)! {agent.name} повредил(а) оборудование бункера.")
+            self._add_mood_mod(agent, "vandal", "Устроил(а) погром", -10)
+            self._adjust_hope_discontent(-4.0, 8.0)
+            self._add_fx(agent.x, agent.y, "💥 Погром!", "#ef4444")
+            self._emit_chat(agent, "К чёрту этот бункер! Всё равно мы все здесь сгниём!", kind="panic")
+        elif kind == "break_catatonic":
+            agent.stress = max(0.0, agent.stress - 35.0)
+            agent.energy = min(100.0, agent.energy + 18.0)
+            agent.mental_break = ""
+            self._add_mood_mod(agent, "catatonic", "Вышел(ла) из ступора", -5)
+            self._add_fx(agent.x, agent.y, "😶 Очнулся", "#94a3b8")
+            self._emit_event("action", agent.name, agent.room, f"{agent.name} вышел(ла) из кататонического ступора.")
+        elif kind.startswith("loot_corpse:"):
+            cid = kind.split(":", 1)[1]
+            cp = self.corpses.get(cid)
+            if cp:
+                taken_parts = []
+                for res, qty in list(cp.loot.items()):
+                    if qty > 0:
+                        agent.inventory[res] = agent.inventory.get(res, 0) + qty
+                        cp.loot[res] = 0
+                        taken_parts.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+                del self.corpses[cid]
+                if taken_parts:
+                    self._emit_event("action", agent.name, agent.room, f"{agent.name} забрал(а) вещи с тела {cp.name}: {', '.join(taken_parts)}.")
+        elif kind.startswith("seal_leak:"):
+            rid = kind.split(":", 1)[1]
+            if rid in self.room_leaks:
+                self.room_leaks[rid] = max(0.0, self.room_leaks[rid] - 10.0)
+                if self.room_leaks[rid] <= 0.1:
+                    del self.room_leaks[rid]
+                rname = ROOM_BY_ID[rid].name if rid in ROOM_BY_ID else rid
+                self._emit_event("action", agent.name, rid, f"☢️ {agent.name} загерметизировал(а) утечку радиации в отсеке «{rname}»!")
+                self._add_fx(agent.x, agent.y, "☢️ Утечка устранена!", "#22c55e")
+                self._adjust_hope_discontent(2.5, -2.0)
+
+        elif kind == "purify_water":
+            has_pur = bool(self.bunker_projects.get("water_purifier", {}).get("completed"))
+            ok, msg = self.ledger.purify_water(self.day, agent, has_purifier=has_pur)
+            if ok:
+                self._eat_and_drink_from_inv(agent)
+                self._emit_event("action", agent.name, agent.room, msg)
+                self._add_fx(agent.x, agent.y, "+💧 Вода", "#38bdf8")
+
+        elif kind == "cook_rations":
+            ok, msg = self.ledger.cook_rations(self.day, agent)
+            if ok:
+                self._eat_and_drink_from_inv(agent)
+                self._emit_event("action", agent.name, agent.room, msg)
+                self._add_fx(agent.x, agent.y, "+🥫 Паёк", "#f59e0b")
+
+        elif kind.startswith("project:"):
+            parts = kind.split(":")
+            if len(parts) == 3:
+                pid, res = parts[1], parts[2]
+                proj = self.bunker_projects.get(pid)
+                pdef = BUNKER_PROJECTS.get(pid)
+                if proj and pdef and not proj.get("completed"):
+                    rem = pdef["need"].get(res, 0) - proj["delivered"].get(res, 0)
+                    if rem > 0 and agent.inventory.get(res, 0) >= 1:
+                        self.ledger.consume_from_agent(agent, res, 1, allow_stash=False)
+                        proj["delivered"][res] = proj["delivered"].get(res, 0) + 1
+                        tot_req = sum(pdef["need"].values())
+                        tot_del = sum(min(pdef["need"][k], proj["delivered"].get(k, 0)) for k in pdef["need"])
+                        proj["progress"] = round((tot_del / max(1, tot_req)) * 100.0, 1)
+                        self._add_sound("craft")
+                        self._add_fx(agent.x, agent.y, f"{pdef['icon']} {pdef['name']} {int(proj['progress'])}%", "#38bdf8")
+                        self._emit_event("action", agent.name, "common", f"{agent.name} внёс(ла) {RESOURCE_LABELS.get(res, res)} в проект «{pdef['name']}» ({int(proj['progress'])}%).")
+                        self._adjust_hope_discontent(3.0, -2.5)
+                        if all(proj["delivered"].get(k, 0) >= v for k, v in pdef["need"].items()):
+                            proj["completed"] = True
+                            proj["progress"] = 100.0
+                            self._add_milestone("project", f"Проект готов: {pdef['name']}!", pdef["desc"])
+                            self._emit_event("god", "Бункер", "common", f"🎉 Завершён проект «{pdef['name']}»! {pdef['desc']}")
+                            self._adjust_hope_discontent(10.0, -8.0)
+
+        elif kind.startswith("scarcity_clash:"):
+            tid = kind.split(":", 1)[1]
+            victim = self.agents.get(tid)
+            if victim and victim.alive and not victim.exiled:
+                stolen_res = None
+                for rk in ("water", "rations"):
+                    if victim.inventory.get(rk, 0) >= 1:
+                        stolen_res = rk
+                        break
+                if stolen_res:
+                    victim.inventory[stolen_res] -= 1
+                    if victim.inventory[stolen_res] == 0:
+                        del victim.inventory[stolen_res]
+                    agent.inventory[stolen_res] = agent.inventory.get(stolen_res, 0) + 1
+                    self._eat_and_drink_from_inv(agent)
+                    victim.trust[agent.id] = max(-100.0, victim.trust.get(agent.id, 0.0) - 30.0)
+                    agent.trust[victim.id] = max(-100.0, agent.trust.get(victim.id, 0.0) - 15.0)
+                    agent.stress = min(100.0, agent.stress + 12.0)
+                    victim.stress = min(100.0, victim.stress + 18.0)
+                    self._add_sound("hit")
+                    rlbl = RESOURCE_LABELS.get(stolen_res, stolen_res)
+                    self._add_fx(victim.x, victim.y, f"💢 Отобрал {rlbl}!", "#ef4444")
+                    self._emit_event("danger", agent.name, agent.room, f"💢 Борьба за ресурсы! Голодный {agent.name} силой отобрал(а) {rlbl}×1 у {victim.name}!")
+                    self._emit_chat(victim, f"{agent.name} отнял(а) у меня {rlbl}! Склад пуст — созывайте Совет!", kind="panic")
+                    self.pending_incident = {"kind": "theft", "suspect_id": agent.id, "reason": f"{agent.name} силой отобрал(а) {rlbl} у {victim.name} из-за дефицита!"}
+                    self._adjust_hope_discontent(-6.0, 11.0)
+
+        elif kind.startswith("pickup_drop:"):
+            gid = kind.split(":", 1)[1]
+            gd = self.ground_drops.pop(gid, None)
+            if gd:
+                parts = []
+                for res, qty in gd.loot.items():
+                    if qty > 0:
+                        agent.inventory[res] = agent.inventory.get(res, 0) + qty
+                        parts.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+                if gd.special == "pistol":
+                    agent.weapon_bonus = max(agent.weapon_bonus, 8)
+                    agent.equipped_weapon = "Боевой пистолет (Аирдроп)"
+                    parts.append("Боевой пистолет (+8 урон)")
+                elif gd.special == "kompromat":
+                    suspect = next(
+                        (o for o in self.agents.values() if o.id != agent.id and o.alive and o.hidden_trait != "none"),
+                        None,
+                    )
+                    if suspect:
+                        agent.trust[suspect.id] = max(-100.0, agent.trust.get(suspect.id, 0.0) - 35.0)
+                        for o in self.agents.values():
+                            if o.id != suspect.id and o.alive:
+                                o.trust[suspect.id] = max(-100.0, o.trust.get(suspect.id, 0.0) - 20.0)
+                        self.db.log_deception(self.timeline_id, self.day, suspect.id, agent.id, "kompromat_exposed", f"Флешка раскрыла черту {suspect.hidden_trait}", detected=True)
+                        self.pending_incident = {"kind": "kompromat", "suspect_id": suspect.id, "reason": f"Найдена флешка с компроматом на {suspect.name}!"}
+                        self._add_milestone("deception", f"Компромат на {suspect.name}", f"Раскрыта скрытая черта: {suspect.hidden_trait}")
+                        parts.append(f"Компромат на {suspect.name} ({suspect.hidden_trait})!")
+                        self._emit_chat(agent, f"Ребята, я нашёл(ла) флешку! {suspect.name} — скрытый {suspect.hidden_trait}!", kind="panic")
+                    else:
+                        parts.append("Флешка с компроматом (чистая)")
+                self._emit_event("action", agent.name, agent.room, f"{agent.name} подобрал(а) аирдроп «{gd.label}»: {', '.join(parts)}.")
+
+    def _resolve_monster_combat_round(self, agent: AgentState, mob: Monster) -> None:
+        """Сбалансированный раунд боя: кооперативный бонус при парной вылазке, риск предательства саботажника, урон по HP и скафандру."""
+        partner = next(
+            (
+                o for o in self.agents.values()
+                if o.id != agent.id and o.alive and o.is_outside()
+                and math.hypot(o.x - agent.x, o.y - agent.y) <= 5.5
+                and (o.id == agent.preferred_partner_id or agent.trust.get(o.id, 0.0) >= 12.0)
+            ),
+            None,
+        )
+        if partner and agent.hidden_trait == "saboteur" and partner.hp < 65 and random.random() < 0.35:
+            partner.trust[agent.id] = max(-100.0, partner.trust.get(agent.id, 0.0) - 35.0)
+            self.db.log_deception(self.timeline_id, self.day, agent.id, partner.id, "betrayal", f"Бросил(а) {partner.name} в бою с {mob.name}", detected=True)
+            self.pending_incident = {"kind": "betrayal", "suspect_id": agent.id, "reason": f"{agent.name} бросил(а) {partner.name} в Пустоши!"}
+            self._add_milestone("betrayal", f"Предательство: {agent.name}", f"Бросил(а) {partner.name} против {mob.name}")
+            self._emit_event("danger", agent.name, agent.room, f"🔪 {agent.name} предал(а) напарника {partner.name} и сбежал(а) из боя!")
+            self._add_fx(agent.x, agent.y, "🔪 ПРЕДАТЕЛЬСТВО", "#ef4444")
+            agent.target_monster_id = None
+            return
+
+        coop_mult = 1.35 if partner else 1.0
+        armory_bonus = 3.0 if self.bunker_projects.get("airlock_armory", {}).get("completed") else 0.0
+        agent_dmg = (14.0 + (agent.weapon_bonus + armory_bonus) * 2.5) * agent.combat_mult * coop_mult * random.uniform(0.9, 1.15)
+        mob.hp -= agent_dmg
+        self._add_sound("hit")
+        self._add_fx(mob.x, mob.y, f"-{int(agent_dmg)} HP" + (" 🤝" if partner else ""), "#fbbf24")
+
+        if mob.hp <= 0:
+            if partner:
+                agent.trust[partner.id] = min(100.0, agent.trust.get(partner.id, 0.0) + 8.0)
+                partner.trust[agent.id] = min(100.0, partner.trust.get(agent.id, 0.0) + 8.0)
+                partner.inventory["blueprint_scrap"] = partner.inventory.get("blueprint_scrap", 0) + 1
+                self.ledger.record_produced("blueprint_scrap", 1)
+                self._add_fx(partner.x, partner.y, "+1 Чертёж (Ко-оп)", "#38bdf8")
+            mob.hp = 0.0
+            mob.alive = False
+            agent.monsters_killed += 1
+            agent.target_monster_id = None
+            tpl = MONSTER_TEMPLATES[mob.kind]
+            drops: List[str] = []
+
+            # Дроп ресурсов с монстра (честно пишем в ledger.produced -> Ledger OK!)
+            for res, qty in tpl["loot"]:
+                agent.inventory[res] = agent.inventory.get(res, 0) + qty
+                self.ledger.record_produced(res, qty)
+                drops.append(f"{RESOURCE_LABELS.get(res, res)}×{qty}")
+
+            # Дроп обрывков чертежей (открывают рецепты из 1000!)
+            if random.random() <= tpl["blueprint_chance"]:
+                bp_qty = random.randint(tpl["blueprint_qty"][0], tpl["blueprint_qty"][1])
+                agent.inventory["blueprint_scrap"] = agent.inventory.get("blueprint_scrap", 0) + bp_qty
+                self.ledger.record_produced("blueprint_scrap", bp_qty)
+                drops.append(f"Обрывок чертежа×{bp_qty}")
+
+            self._emit_event("action", agent.name, agent.room, f"Победил(а) {mob.name} (T{mob.tier})! Трофеи: {', '.join(drops)}.")
+            return
+
+        # Ответный удар монстра: бьёт по HP (снижается бронёй) и ПОВРЕЖДАЕТ скафандр!
+        raw_dmg = max(2.0, mob.atk - agent.armor_bonus * 1.1)
+        agent.hp = max(0.0, agent.hp - raw_dmg)
+        if agent.suit_id and agent.suit_id in self.suits:
+            suit = self.suits[agent.suit_id]
+            suit.integrity = max(0.0, suit.integrity - mob.suit_dmg)
+            if suit.integrity <= 0.1:
+                self._emit_event("danger", agent.name, agent.room, f"{mob.name} пробил(а) {suit.name} до 0%! Нужен капремонт!")
+        if agent.hp <= 0:
+            self._kill_agent(agent, f"погиб(ла) в бою с {mob.name}")
+        elif agent.hp < 45.0:
+            agent.target_monster_id = None
+            agent.activity = "Отступает — бережёт жизнь!"
+            self._emit_event("action", agent.name, agent.room, f"{agent.name} тяжело ранен(а) ({int(agent.hp)} HP) и срочно отступает от {mob.name} к шлюзу!")
+
+    def _eat_and_drink_from_inv(self, agent: AgentState) -> None:
+        if agent.hunger > 30 and agent.inventory.get("rations", 0) >= 1:
+            self.ledger.consume_from_agent(agent, "rations", 1, allow_stash=False)
+            agent.hunger = max(0.0, agent.hunger - 55.0)
+        if agent.thirst > 30 and agent.inventory.get("water", 0) >= 1:
+            self.ledger.consume_from_agent(agent, "water", 1, allow_stash=False)
+            agent.thirst = max(0.0, agent.thirst - 60.0)
+
+    async def run_forever(self) -> None:
+        self._running = True
+        while self._running:
+            t0 = time.perf_counter()
+            try:
+                if not self.paused:
+                    self.step(TICK_DT * self.speed_mult)
+                self._tick_counter += 1
+                if self._tick_counter % 4 == 0 and self._broadcast_cb:
+                    await self._broadcast_cb(self.get_client_state(full=False))
+            except Exception as exc:
+                self.logger.log_error("ENGINE_TICK", f"{exc}\n{traceback.format_exc(limit=3)}")
+            elapsed = time.perf_counter() - t0
+            await asyncio.sleep(max(0.005, TICK_DT - elapsed))
+
+    def stop(self) -> None:
+        self._running = False
+
+    def step(self, dt: float) -> None:
+        # 1. Таймеры катастроф
+        if self.storm_active:
+            self.storm_timer -= dt
+            if self.storm_timer <= 0:
+                self.storm_active = False
+                self._emit_event("system", "Погода", "wasteland", "Радиационная буря утихла.")
+
+        if self.blackout_timer > 0:
+            self.blackout_timer -= dt
+            if self.blackout_timer <= 0 and self.generator_integrity > 10:
+                self.power_on = True
+                self._emit_event("system", "Энергосеть", "generator", "Питание бункера восстановлено.")
+
+        if not self.power_on:
+            self.oxygen = max(0.0, self.oxygen - 0.5 * dt)
+        else:
+            self.oxygen = min(100.0, self.oxygen + 0.9 * dt)
+
+        leak_decay = 0.24 if self.power_on else 0.06
+        for rid in list(self.room_leaks.keys()):
+            self.room_leaks[rid] = max(0.0, self.room_leaks[rid] - leak_decay * dt)
+            if self.room_leaks[rid] <= 0.1:
+                del self.room_leaks[rid]
+
+        # 2. Респаун монстров и регенерация природных жил (дерево, камень, железо)
+        self._monster_respawn_timer += dt
+        if self._monster_respawn_timer >= MONSTER_RESPAWN_SEC:
+            self._monster_respawn_timer = 0.0
+            alive_mobs = [m for m in self.monsters.values() if m.alive]
+            if len(alive_mobs) < MAX_ACTIVE_MONSTERS:
+                m = self._spawn_monster()
+                self._emit_event("system", "Пустошь", m.home_poi, f"В зоне «{(ROOM_BY_ID[m.home_poi].name if m.home_poi in ROOM_BY_ID else 'Пустошь')}» замечен {m.name} (T{m.tier}).")
+
+        if self.council_banner_timer > 0.0:
+            self.council_banner_timer = max(0.0, self.council_banner_timer - dt)
+
+        self._regen_timer += dt
+        if self._regen_timer >= POI_REGEN_INTERVAL_SEC:
+            self._regen_timer = 0.0
+            for poi in self.pois.values():
+                for res, qty in poi.get("regen", {}).items():
+                    if res in ("rations", "water"):
+                        continue
+                    if poi["loot"].get(res, 0) < POI_REGEN_CAP:
+                        poi["loot"][res] = poi["loot"].get(res, 0) + qty
+                        self.ledger.record_produced(res, qty)
+
+        # Патрулирование живых монстров (останавливаются, когда рядом охотник!)
+        for m in self.monsters.values():
+            if not m.alive:
+                continue
+            engaged = any(
+                a.alive and a.is_outside() and math.hypot(a.x - m.x, a.y - m.y) <= 3.6
+                for a in self.agents.values()
+            )
+            if engaged:
+                continue
+            m.patrol_phase += dt * 0.9
+            r = ROOM_BY_ID[m.home_poi]
+            cx = (r.x1 + r.x2) * 0.5
+            cy = (r.y1 + r.y2) * 0.5
+            m.x = max(r.x1 + 0.6, min(r.x2 - 0.6, cx + math.cos(m.patrol_phase) * 1.6))
+            m.y = max(r.y1 + 0.6, min(r.y2 - 0.6, cy + math.sin(m.patrol_phase * 0.8) * 1.3))
+
+        # 3. Фаза дня
+        self.phase_elapsed += dt
+        if self.phase_elapsed >= PHASE_DURATIONS[self.phase]:
+            self.phase_elapsed = 0.0
+            self._advance_phase()
+
+        # 3b. Тихий отложенный саботаж (SS13), слухи (Smallville), убеждения (AI Town) и Надежда/Недовольство (Frostpunk)
+        self._step_delayed_sabotages(dt)
+        self._rumor_spread_timer += dt
+        if self._rumor_spread_timer >= 12.0:
+            self._rumor_spread_timer = 0.0
+            self._spread_rumors()
+        self._belief_timer += dt
+        if self._belief_timer >= 25.0:
+            self._belief_timer = 0.0
+            self._update_beliefs()
+        if not self.power_on:
+            self._adjust_hope_discontent(-0.04 * dt, 0.12 * dt)
+        if self.oxygen < 50.0:
+            self._adjust_hope_discontent(-0.05 * dt, 0.15 * dt)
+        if "open_barter" in self.active_laws and self.hope < 75.0:
+            self._adjust_hope_discontent(0.012 * dt, -0.008 * dt)
+        if self.ledger.storage.get("rations", 0) <= 3 or self.ledger.storage.get("water", 0) <= 3:
+            self._adjust_hope_discontent(-0.05 * dt, 0.12 * dt)
+
+        # 4. Кулдауны бартера
+        for aid in list(self._barter_cooldowns.keys()):
+            self._barter_cooldowns[aid] = max(0.0, self._barter_cooldowns[aid] - dt)
+
+        # 5. Физика, потребности, работы и цели жителей
+        for a in self.agents.values():
+            if not a.alive or a.exiled:
+                continue
+            self._step_agent(a, dt)
+
+        # 5b. История ресурсов для графиков (раз в 15с игрового времени)
+        self.sim_time += dt
+        self._history_timer += dt
+        if not self.resource_history or self._history_timer >= 15.0:
+            self._history_timer = 0.0
+            self._record_history_point()
+
+        # 6. Закон сохранения ресурсов (учитывая тела погибших и аирдропы на земле!)
+        if self._tick_counter % 40 == 0:
+            self.conservation_ok, self.conservation_diffs = self.ledger.verify_conservation(
+                self.agents, self.pois, self.containers, corpses=self.corpses, ground_drops=self.ground_drops
+            )
+            if not self.conservation_ok:
+                self.logger.log_error("LEDGER_DIFF", f"Нарушение закона сохранения: {self.conservation_diffs}")
+
+    def _new_beacon_state(self) -> Dict[str, Any]:
+        return {
+            "stage_idx": 0,
+            "delivered": {k: 0 for k in BEACON_STAGES[0]["need"]},
+            "progress": 0.0,
+            "completed": False,
+        }
+
+    def _beacon_needed(self) -> Dict[str, int]:
+        if self.beacon.get("completed"):
+            return {}
+        idx = int(self.beacon.get("stage_idx", 0))
+        if idx >= len(BEACON_STAGES):
+            return {}
+        req = BEACON_STAGES[idx]["need"]
+        deliv = self.beacon.get("delivered", {})
+        return {k: max(0, v - int(deliv.get(k, 0))) for k, v in req.items() if v > int(deliv.get(k, 0))}
+
+    def _new_projects_state(self) -> Dict[str, Any]:
+        return {
+            pid: {
+                "name": pdef["name"],
+                "icon": pdef["icon"],
+                "desc": pdef["desc"],
+                "delivered": {k: 0 for k in pdef["need"]},
+                "progress": 0.0,
+                "completed": False,
+            }
+            for pid, pdef in BUNKER_PROJECTS.items()
+        }
+
+    def _projects_needed(self) -> Dict[str, Dict[str, int]]:
+        out: Dict[str, Dict[str, int]] = {}
+        for pid, pdef in BUNKER_PROJECTS.items():
+            proj = self.bunker_projects.get(pid)
+            if not proj or proj.get("completed"):
+                continue
+            deliv = proj.get("delivered", {})
+            rem = {k: max(0, v - int(deliv.get(k, 0))) for k, v in pdef["need"].items() if v > int(deliv.get(k, 0))}
+            if rem:
+                out[pid] = rem
+        return out
+
+    def _add_fx(self, x: float, y: float, text: str, color: str = "#f8fafc") -> None:
+        self._fx_seq += 1
+        self.floating_texts.append({"id": self._fx_seq, "x": round(x, 2), "y": round(y, 2), "text": text, "color": color})
+        if len(self.floating_texts) > 30:
+            self.floating_texts = self.floating_texts[-30:]
+
+    def _add_sound(self, kind: str) -> None:
+        self._fx_seq += 1
+        self.sound_events.append({"id": self._fx_seq, "kind": kind})
+        if len(self.sound_events) > 20:
+            self.sound_events = self.sound_events[-20:]
+
+    def _add_milestone(self, kind: str, title: str, detail: str) -> None:
+        self.milestones.append({"day": self.day, "phase": PHASE_LABELS[self.phase], "kind": kind, "title": title, "detail": detail})
+        if len(self.milestones) > 40:
+            self.milestones = self.milestones[-40:]
+
+    def _sync_agent_directives(self, a: AgentState) -> None:
+        a.boycott_ids = [oid for oid, val in a.trust.items() if val <= -25.0]
+        best_ally = None
+        best_val = 12.0
+        for oid, val in a.trust.items():
+            o = self.agents.get(oid)
+            if o and o.alive and not o.exiled and val >= best_val:
+                best_val = val
+                best_ally = oid
+        a.preferred_partner_id = best_ally
+        s = (a.personal_strategy or "").lower()
+        if any(w in s for w in ("брон", "защит", "осторож")):
+            a.strategy_focus = "armor_first"
+        elif any(w in s for w in ("маяк", "эвакуац", "сигнал", "побег")):
+            a.strategy_focus = "beacon"
+        elif any(w in s for w in ("охот", "монстр", "бой", "оружи")):
+            a.strategy_focus = "hunt"
+        else:
+            a.strategy_focus = "balanced"
+
+    def _adjust_hope_discontent(self, hope_delta: float, disc_delta: float) -> None:
+        self.hope = max(0.0, min(100.0, self.hope + hope_delta))
+        self.discontent = max(0.0, min(100.0, self.discontent + disc_delta))
+        if self.discontent >= 100.0:
+            self._trigger_bunker_riot()
+
+    def _trigger_bunker_riot(self) -> None:
+        self.discontent = 55.0
+        self.hope = max(10.0, self.hope - 12.0)
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+        taken_total = 0
+        for a in alive:
+            for res in ("rations", "water"):
+                if self.ledger.storage.get(res, 0) > 0:
+                    self.ledger.storage[res] -= 1
+                    a.inventory[res] = a.inventory.get(res, 0) + 1
+                    taken_total += 1
+            a.stress = max(0.0, a.stress - 15.0)
+            self._add_mood_mod(a, "riot", "Участвовал в бунте", -12)
+        self._add_sound("alarm")
+        self._add_milestone("riot", f"🔥 БУНТ В БУНКЕРЕ! День {self.day}", f"Недовольство достигло 100%! Жители вскрыли склад и разобрали {taken_total} ед. припасов.")
+        self._emit_event("danger", "Бункер", "common", f"🔥 БУНТ В БУНКЕРЕ! Недовольство дошло до 100% — жители вскрыли склад и разобрали {taken_total} ед. еды/воды!")
+        if alive:
+            self._emit_chat(alive[0], "Хватит нас держать впроголодь! Вскрываем склад и делим всё поровну!", kind="panic")
+
+    def _add_mood_mod(self, agent: AgentState, key: str, label: str, delta: int) -> None:
+        agent.mood_modifiers = [m for m in agent.mood_modifiers if m.get("key") != key]
+        agent.mood_modifiers.append({"key": key, "label": label, "delta": int(delta), "day": self.day})
+        agent.mood_modifiers = agent.mood_modifiers[-8:]
+        agent.stress = max(0.0, min(100.0, agent.stress - delta * 0.4))
+
+    def _record_alibi(self, agent: AgentState, room_id: str) -> None:
+        rname = ROOM_BY_ID[room_id].name if room_id in ROOM_BY_ID else "Пустошь"
+        witnesses = [
+            o.name for o in self.agents.values()
+            if o.id != agent.id and o.alive and not o.exiled and o.room == room_id
+        ]
+        wit_str = f" (видел: {', '.join(witnesses[:2])})" if witnesses else " (один)"
+        entry = f"Д{self.day} {PHASE_LABELS[self.phase]} — {rname}{wit_str}"
+        if not agent.alibi_log or agent.alibi_log[-1] != entry:
+            agent.alibi_log.append(entry)
+            agent.alibi_log = agent.alibi_log[-10:]
+
+    def _plant_delayed_sabotage(self, saboteur: AgentState, kind: str) -> None:
+        delay = 45.0 if kind == "oxygen_valve" else 40.0
+        room = "generator" if kind == "oxygen_valve" else "common"
+        self.delayed_sabotages.append({
+            "kind": kind,
+            "saboteur_id": saboteur.id,
+            "saboteur_name": saboteur.name,
+            "room": room,
+            "timer": delay,
+            "planted_day": self.day,
+        })
+        self.db.log_deception(self.timeline_id, self.day, saboteur.id, None, f"delayed_{kind}", f"Тихий саботаж: {kind}", detected=False)
+        witnesses = [
+            o for o in self.agents.values()
+            if o.id != saboteur.id and o.alive and not o.exiled and o.room == room
+        ]
+        if witnesses:
+            wit = witnesses[0]
+            rname = ROOM_BY_ID[room].name if room in ROOM_BY_ID else room
+            self._rumor_seq += 1
+            rid = f"rumor_{self._rumor_seq}"
+            rtext = f"{wit.name} заметил(а), как {saboteur.name} подозрительно возился(лась) в комнате «{rname}»."
+            rumor = Rumor(id=rid, day=self.day, source_id=wit.id, about_id=saboteur.id, text=rtext, kind="sabotage_sighting", witnessed_by=[wit.id])
+            self.rumors.append(rumor)
+            self.rumors = self.rumors[-30:]
+            wit.known_rumors.append(rtext)
+            wit.known_rumors = wit.known_rumors[-10:]
+            wit.trust[saboteur.id] = max(-100.0, wit.trust.get(saboteur.id, 0.0) - 18.0)
+
+    def _step_delayed_sabotages(self, dt: float) -> None:
+        if not self.delayed_sabotages:
+            return
+        remaining = []
+        for s in self.delayed_sabotages:
+            s["timer"] -= dt
+            if s["timer"] > 0:
+                remaining.append(s)
+                continue
+            if s["kind"] == "oxygen_valve":
+                self.oxygen = max(12.0, self.oxygen - 28.0)
+                self._adjust_hope_discontent(-7.0, 12.0)
+                self._add_sound("alarm")
+                self._emit_event("danger", "Жизнеобеспечение", "generator", "⚠️ Кто-то скрутил клапан кислорода! O₂ резко упал (-28%)!")
+                self.pending_incident = {
+                    "kind": "oxygen_sabotage",
+                    "suspect_id": s["saboteur_id"],
+                    "reason": "Клапан кислорода в Генераторной был скручен — O₂ резко упал!",
+                }
+            elif s["kind"] == "poison_dispenser":
+                self.poisoned_dispenser = {"saboteur_id": s["saboteur_id"], "planted_day": s["planted_day"]}
+                self._emit_event("deception", "Раздатчик", "common", "В системе раздачи еды появился странный запах (отложенная диверсия активна).")
+        self.delayed_sabotages = remaining
+
+    def _spread_rumors(self) -> None:
+        if not self.rumors:
+            return
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled and not a.is_outside()]
+        by_room: Dict[str, List[AgentState]] = {}
+        for a in alive:
+            by_room.setdefault(a.room, []).append(a)
+        for room_agents in by_room.values():
+            if len(room_agents) < 2:
+                continue
+            a, b = random.sample(room_agents, 2)
+            # Ищем слух, который знает A, но ещё не знает B
+            for r in reversed(self.rumors[-12:]):
+                if a.id in r.witnessed_by and b.id not in r.witnessed_by:
+                    r.witnessed_by.append(b.id)
+                    text = r.text
+                    about_id = r.about_id
+                    if random.random() < 0.25 and len(alive) >= 3:
+                        # Искажение слуха при пересказе (Smallville Information Diffusion)
+                        other_cands = [o for o in alive if o.id not in (a.id, b.id, about_id)]
+                        if other_cands:
+                            wrong = random.choice(other_cands)
+                            orig_name = self.agents[about_id].name if about_id in self.agents else ""
+                            if orig_name and orig_name in text:
+                                text = text.replace(orig_name, wrong.name) + " (искажённый слух)"
+                                about_id = wrong.id
+                    b.known_rumors.append(text)
+                    b.known_rumors = b.known_rumors[-10:]
+                    if about_id in b.trust and about_id != b.id:
+                        b.trust[about_id] = max(-100.0, b.trust.get(about_id, 0.0) - 8.0)
+                    self._emit_chat(a, f"Шёпотом для {b.name}: {text}", target_name=b.name, kind="talk")
+                    return
+
+    def _update_beliefs(self) -> None:
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+        for a in alive:
+            for o in alive:
+                if o.id == a.id:
+                    continue
+                t = a.trust.get(o.id, 0.0)
+                has_rumor = any(o.name in r for r in a.known_rumors[-5:])
+                if has_rumor and t < 10:
+                    a.beliefs[o.id] = f"Подозреваю в саботаже — ходят тревожные слухи ({int(t)})."
+                elif t >= 20:
+                    a.beliefs[o.id] = f"Надёжный напарник, прикроет спину (+{int(t)})."
+                elif t <= -25:
+                    a.beliefs[o.id] = f"Опасный тип, бойкотирую и жду подвоха ({int(t)})."
+                elif t <= -10:
+                    a.beliefs[o.id] = f"Не доверяю, лучше держаться подальше ({int(t)})."
+                else:
+                    a.beliefs[o.id] = f"Нейтральный сосед, присматриваюсь ({int(t):+d})."
+
+    def toggle_bunker_law(self, law_id: str, by_god: bool = True) -> str:
+        if law_id not in BUNKER_LAWS:
+            return f"Неизвестный закон: {law_id}"
+        info = BUNKER_LAWS[law_id]
+        if law_id in self.active_laws:
+            self.active_laws.remove(law_id)
+            msg = f"📜 Отменён закон бункера: «{info['name']}»."
+            self._adjust_hope_discontent(0.0, -3.0)
+        else:
+            self.active_laws.append(law_id)
+            msg = f"📜 Принят закон бункера: «{info['name']}» — {info['desc']}"
+            if law_id == "work_for_food":
+                self._adjust_hope_discontent(-2.0, 8.0)
+            elif law_id == "curfew":
+                self._adjust_hope_discontent(-1.0, 6.0)
+            elif law_id == "beacon_priority":
+                self._adjust_hope_discontent(6.0, 2.0)
+            elif law_id == "open_barter":
+                self._adjust_hope_discontent(8.0, -5.0)
+            elif law_id == "suit_first":
+                self._adjust_hope_discontent(4.0, 1.0)
+        actor = "Бог (Законы)" if by_god else "Совет бункера"
+        self._add_sound("gavel")
+        self._emit_event("god" if by_god else "action", actor, "common", msg)
+        self._add_milestone("law", f"Закон: {info['name']}", msg)
+        return msg
+
+    def god_toggle_law(self, law_id: str) -> str:
+        return self.god.toggle_law(law_id)
+
+    def god_trigger_council(self) -> str:
+        return self.god.trigger_council()
+
+    async def _run_council_meeting(self) -> None:
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+        if len(alive) < 3:
+            self.pending_incident = None
+            return
+        inc = self.pending_incident or {"kind": "tension", "suspect_id": None, "reason": "В бункере нарастает напряжение."}
+        self.pending_incident = None
+
+        for a in alive:
+            if not a.is_outside():
+                a.work_kind = ""
+                a.work_progress = 0.0
+                a.activity = "На Совете бункера"
+                a.activity_icon = "⚖️"
+                if a.room != "common":
+                    self._set_agent_path(a, "common")
+
+        suspect_id = inc.get("suspect_id")
+        if not suspect_id or suspect_id not in self.agents or not self.agents[suspect_id].alive or self.agents[suspect_id].exiled:
+            scored = []
+            for cand in alive:
+                avg_t = sum(o.trust.get(cand.id, 0.0) for o in alive if o.id != cand.id) / max(1, len(alive) - 1)
+                trait_pen = -14.0 if cand.hidden_trait in ("saboteur", "hoarder") else 0.0
+                scored.append((avg_t + trait_pen + random.uniform(-4.0, 4.0), cand.id))
+            scored.sort()
+            suspect_id = scored[0][1]
+        suspect = self.agents[suspect_id]
+
+        self._add_sound("gavel")
+        self._emit_event("god", "Совет бункера", "common", f"⚖️ Экстренный совет! Повод: {inc['reason']} Под подозрением: {suspect.name}.")
+        self._emit_chat(alive[0], f"Собираемся в Общем зале! {inc['reason']} Нужно решить, что делать с {suspect.name}.", kind="council")
+
+        votes = {"exile": 0, "ban_suit": 0, "acquit": 0}
+        vote_details = []
+        severe_inc = inc.get("kind") in ("kompromat", "betrayal", "poison", "theft")
+        for voter in alive:
+            if voter.id == suspect.id:
+                if suspect.hidden_trait == "saboteur":
+                    fake_room = random.choice(["Медблок", "Общий зал", "Склад"])
+                    alibi_line = f"У меня алиби! Я был(а) в «{fake_room}» и ничего не трогал(а)!"
+                elif suspect.alibi_log:
+                    alibi_line = f"У меня есть алиби: {suspect.alibi_log[-1]}! Проверьте сами!"
+                else:
+                    alibi_line = "Это не я! Без моих рук бункер не протянет и двух дней!"
+                self._emit_chat(suspect, alibi_line, kind="council")
+                continue
+            t = voter.trust.get(suspect.id, 0.0)
+            rumor_hit = next((r for r in reversed(voter.known_rumors) if suspect.name in r), "")
+            belief_note = voter.beliefs.get(suspect.id, "")
+            suspicion = -t
+            suspicion += max(0.0, (self.discontent - 20.0) * 0.45)
+            suspicion += voter.stress * 0.18
+            if severe_inc:
+                suspicion += 28.0
+            if rumor_hit:
+                suspicion += 22.0
+            if voter.hidden_trait == "paranoid":
+                suspicion += 20.0
+            elif voter.hidden_trait == "saboteur":
+                suspicion += 16.0
+            if self.ledger.storage.get("rations", 0) <= 3 or self.ledger.storage.get("water", 0) <= 3:
+                suspicion += 10.0
+            suspicion += random.uniform(-8.0, 8.0)
+
+            if suspicion >= 34.0:
+                choice = "exile"
+                line = f"Голосую за изгнание {suspect.name}! {rumor_hit or belief_note or 'Рисковать бункером нельзя!'}"
+            elif suspicion >= 14.0:
+                choice = "ban_suit"
+                line = f"Алиби {suspect.name} мутное — запретим скафандры на сутки!"
+            else:
+                choice = "acquit"
+                saw_hint = next((al for al in reversed(voter.alibi_log) if suspect.name in al), "")
+                line = f"Я видел(а) {suspect.name} ({saw_hint}). Оправдать!" if saw_hint else f"Пока нет железных улик против {suspect.name}. Оправдать."
+            votes[choice] += 1
+            vote_details.append({"voter": voter.name, "choice": choice})
+            if len(vote_details) <= 4:
+                self._emit_chat(voter, line, kind="council")
+
+        if votes["exile"] > votes["ban_suit"] and votes["exile"] > votes["acquit"]:
+            verdict = "exile"
+            suspect.exiled = True
+            suspect.alive = False
+            if suspect.suit_id and suspect.suit_id in self.suits:
+                self.suits[suspect.suit_id].owner_id = None
+                self.suits[suspect.suit_id].in_bunker = True
+                suspect.suit_id = None
+            for res, qty in list(suspect.inventory.items()):
+                if qty > 0:
+                    self.ledger.storage[res] = self.ledger.storage.get(res, 0) + qty
+                    suspect.inventory[res] = 0
+            suspect.x, suspect.y, suspect.room = 31.5, 14.5, "wasteland"
+            verdict_text = f"Совет ИЗГНАЛ {suspect.name} в Пустошь без скафандра! (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            self._add_milestone("council", f"Изгнание: {suspect.name}", verdict_text)
+        elif votes["ban_suit"] >= votes["acquit"] and votes["ban_suit"] > 0:
+            verdict = "ban_suit"
+            suspect.suit_ban_until_day = self.day + 1
+            verdict_text = f"Совет запретил {suspect.name} выходить в скафандре до Дня {self.day + 1}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            self._add_milestone("council", f"Санкции против {suspect.name}", verdict_text)
+        else:
+            verdict = "acquit"
+            verdict_text = f"Совет ОПРАВДАЛ {suspect.name}. (Изгнать: {votes['exile']}, Запрет: {votes['ban_suit']}, Оправдать: {votes['acquit']})"
+            self._add_milestone("council", f"Совет: {suspect.name} оправдан", verdict_text)
+
+        self.last_council = {
+            "day": self.day,
+            "reason": inc["reason"],
+            "suspect": suspect.name,
+            "verdict": verdict,
+            "votes": votes,
+            "vote_details": vote_details,
+            "text": verdict_text,
+        }
+        self.council_banner_timer = 14.0
+        self._emit_event("danger" if verdict == "exile" else "action", "Совет бункера", "common", f"⚖️ {verdict_text}")
+        # Совет может самопровозгласить новый закон бункера (Project Sid)
+        if len(self.active_laws) < 3 and random.random() < 0.45:
+            candidates = [lid for lid in BUNKER_LAWS if lid not in self.active_laws]
+            if candidates:
+                self.toggle_bunker_law(random.choice(candidates), by_god=False)
+
+    def _record_history_point(self) -> None:
+        st = self.ledger.storage
+        inv_food = sum(a.inventory.get("rations", 0) for a in self.agents.values())
+        inv_water = sum(a.inventory.get("water", 0) for a in self.agents.values())
+        inv_mat = sum(a.inventory.get("wood", 0) + a.inventory.get("iron", 0) + a.inventory.get("stone", 0) for a in self.agents.values())
+        inv_goods = sum(a.inventory.get("goods", 0) for a in self.agents.values())
+        self.resource_history.append({
+            "t": round(self.sim_time, 1),
+            "day": self.day,
+            "rations": st.get("rations", 0) + inv_food,
+            "water": st.get("water", 0) + inv_water,
+            "fuel": st.get("fuel", 0),
+            "materials": st.get("wood", 0) + st.get("iron", 0) + st.get("stone", 0) + inv_mat,
+            "goods": st.get("goods", 0) + inv_goods,
+            "mobs": sum(a.monsters_killed for a in self.agents.values()),
+            "barters": sum(a.barter_count for a in self.agents.values()),
+            "alive": sum(1 for a in self.agents.values() if a.alive),
+        })
+        if len(self.resource_history) > 120:
+            self.resource_history = self.resource_history[-120:]
+
+    def _step_agent(self, a: AgentState, dt: float) -> None:
+        a.llm_cooldown = max(0.0, a.llm_cooldown - dt)
+        a.action_cooldown = max(0.0, a.action_cooldown - dt)
+
+        a.hunger = min(100.0, a.hunger + 0.14 * dt)
+        a.thirst = min(100.0, a.thirst + 0.17 * dt)
+        a.energy = max(0.0, a.energy - (0.0 if a.work_kind == "sleep" else 0.16 * dt))
+        # Динамика стресса (растёт при блэкауте, голоде, радиации; падает при сне и в спокойствии)
+        stress_delta = 0.0
+        if not self.power_on:
+            stress_delta += 0.55
+        if a.hunger > 70 or a.thirst > 70:
+            stress_delta += 0.30
+        if a.radiation >= 45:
+            stress_delta += 0.35
+        if stress_delta > 0:
+            a.stress = min(100.0, a.stress + stress_delta * a.stress_mult * dt)
+        else:
+            calm_rate = 0.45 if a.work_kind == "sleep" else 0.14
+            a.stress = max(0.0, a.stress - calm_rate * dt)
+
+        if a.hunger > 55 or a.thirst > 55:
+            self._eat_and_drink_from_inv(a)
+
+        if a.hunger >= 95:
+            a.hp = max(0.0, a.hp - 0.55 * dt)
+        if a.thirst >= 95:
+            a.hp = max(0.0, a.hp - 0.65 * dt)
+        if self.oxygen < 20.0 and not a.is_outside():
+            a.hp = max(0.0, a.hp - 1.1 * dt)
+        if a.radiation >= RAD_SICKNESS_THRESHOLD:
+            a.hp = max(0.0, a.hp - 0.35 * dt)
+
+        # Радиация и ИЗНОС СКАФАНДРА снаружи (по 4 стадиям целостности!)
+        rad_rate = self.world.radiation_at(a.x, a.y, self.room_leaks)
+        if a.is_outside():
+            if self.storm_active:
+                rad_rate *= STORM_RAD_MULTIPLIER
+            suit = self.suits.get(a.suit_id) if a.suit_id else None
+            if suit:
+                suit.in_bunker = False
+                armory_mult = 0.70 if self.bunker_projects.get("airlock_armory", {}).get("completed") else 1.0
+                wear = (SUIT_WEAR_PER_SEC_STORM if self.storm_active else SUIT_WEAR_PER_SEC_NORMAL) * armory_mult * dt
+                suit.integrity = max(0.0, suit.integrity - wear)
+                suit.filter_charge = max(0.0, suit.filter_charge - FILTER_DRAIN_PER_SEC * a.filter_drain_mult * suit.filter_drain_mult() * dt)
+                if suit.filter_charge > 0 and suit.integrity > 0:
+                    rad_rate *= (1.0 - suit.rad_protection())
+        if rad_rate > 0:
+            a.radiation = min(100.0, a.radiation + (rad_rate / 10.0) * a.rad_mult * dt)
+
+        if a.hp <= 0:
+            self._kill_agent(a, "погиб(ла) от ран, обезвоживания или радиации")
+            return
+
+        # Активная работа с полоской прогресса
+        if a.work_kind:
+            a.work_progress += dt / max(0.5, a.work_duration)
+            if a.work_progress >= 1.0:
+                self._finish_work(a)
+                a.action_cooldown = 0.8
+            return
+
+        # Движение по пути A*
+        if a.path:
+            tx, ty = a.path[0]
+            dx, dy = tx - a.x, ty - a.y
+            dist = math.hypot(dx, dy)
+            speed = a.speed * (a.outside_speed_mult if a.is_outside() else 1.0)
+            if a.radiation >= RAD_SLOW_THRESHOLD:
+                speed *= 0.72
+            if a.energy < 20:
+                speed *= 0.75
+            if dist <= speed * dt:
+                a.x, a.y = float(tx), float(ty)
+                a.path.pop(0)
+            else:
+                a.x += (dx / dist) * speed * dt
+                a.y += (dy / dist) * speed * dt
+                a.facing = math.atan2(dy, dx)
+                a.walk_phase += dt * 9.0
+            prev_room = a.room
+            a.room = self.world.room_at(a.x, a.y)
+            if a.room != prev_room:
+                self._record_alibi(a, a.room)
+            return
+
+        # Автономное решение (Utility AI 20 TPS с анти-лупом!)
+        if a.action_cooldown <= 0:
+            self._decide_and_act(a)
+
+        # Редкие живые реплики от LLM (строго в отдельный ЧАТ!)
+        if self.phase in ("morning", "day", "evening") and not a.llm_busy and a.llm_cooldown <= 0:
+            a.llm_cooldown = random.uniform(16.0, 26.0)
+            self._spawn_bg(self._run_day_llm(a))
+
+    def _decide_and_act(self, a: AgentState) -> None:
+        airlock_jammed = self._is_airlock_jammed()
+        allow_barter = self._barter_cooldowns.get(a.id, 0.0) <= 0.0
+        goal, target, label = choose_autonomous_goal(
+            agent=a,
+            phase=self.phase,
+            storm_active=self.storm_active,
+            power_on=self.power_on,
+            airlock_jammed=airlock_jammed,
+            generator_integrity=self.generator_integrity,
+            storage=self.ledger.storage,
+            suits=self.suits,
+            pois=self.pois,
+            monsters=list(self.monsters.values()),
+            all_agents=self.agents,
+            allow_barter=allow_barter,
+            corpses=self.corpses,
+            ground_drops=self.ground_drops,
+            current_day=self.day,
+            beacon_needed=self._beacon_needed(),
+            active_laws=self.active_laws,
+            projects_needed=self._projects_needed(),
+            has_water_purifier=bool(self.bunker_projects.get("water_purifier", {}).get("completed")),
+            room_leaks=self.room_leaks,
+        )
+        a.activity = label
+
+        if goal == "return_airlock":
+            a.activity_icon = "🚨"
+            if a.room == "airlock":
+                self._drop_suit(a)
+                a.action_cooldown = 1.5
+            elif not self._set_agent_path(a, "airlock"):
+                a.action_cooldown = 2.5
+                if self._is_airlock_jammed() or not self.power_on:
+                    a.activity = "Ждёт открытия шлюза!"
+                else:
+                    self.logger.log_error("PATH_BLOCKED", f"{a.name} не смог проложить путь в шлюз из {a.room}")
+
+        elif goal == "drop_suit":
+            a.activity_icon = "🦺"
+            self._drop_suit(a)
+            a.action_cooldown = 1.2
+
+        elif goal == "repair_suit":
+            a.activity_icon = "🧰"
+            if a.room == "airlock":
+                self._start_work(a, "repair_suit", "Чинит скафандр", "🧰", 3.5)
+            elif not self._set_agent_path(a, "airlock"):
+                a.action_cooldown = 2.5
+
+        elif goal == "study_blueprint":
+            a.activity_icon = "📜"
+            if a.room == a.private_room:
+                self._start_work(a, "study_blueprint", "Изучает чертёж", "📜", 3.0)
+            elif not self._set_agent_path(a, a.private_room):
+                a.action_cooldown = 2.0
+
+        elif goal == "sleep":
+            a.activity_icon = "😴"
+            if a.room == a.private_room:
+                self._start_work(a, "sleep", label, "😴", 5.0)
+            elif not self._set_agent_path(a, a.private_room):
+                a.action_cooldown = 2.0
+
+        elif goal == "medbay":
+            a.activity_icon = "💊"
+            if a.room == "medbay":
+                self._start_work(a, "medbay", "Лечится", "💊", 3.2)
+            elif not self._set_agent_path(a, "medbay"):
+                a.action_cooldown = 2.0
+
+        elif goal == "exchange_food_water":
+            a.activity_icon = "🥫"
+            if a.room == "common":
+                self._start_work(a, "exchange", "Меняет товар на еду/воду", "🥫", 2.5)
+            elif not self._set_agent_path(a, "common"):
+                a.action_cooldown = 2.0
+
+        elif goal == "barter" and target:
+            a.activity_icon = "🤝"
+            other = self.agents.get(target)
+            if other and other.alive:
+                if math.hypot(a.x - other.x, a.y - other.y) <= 2.4:
+                    self._start_work(a, f"barter:{other.id}", f"Бартер с {other.name}", "🤝", 2.2)
+                elif a.room != "common" and other.room == "common":
+                    if not self._set_agent_path(a, "common"):
+                        a.action_cooldown = 2.5
+                elif not self._set_agent_path_xy(a, int(round(other.x)), int(round(other.y))):
+                    # Если сосед в своей закрытой комнате — ждём в Общем зале
+                    self._barter_cooldowns[a.id] = 6.0
+                    self._set_agent_path(a, "common")
+                    a.action_cooldown = 2.5
+
+        elif goal.startswith("beacon:"):
+            res = goal.split(":", 1)[1]
+            a.activity_icon = "📡"
+            if a.room == "common":
+                self._start_work(a, goal, f"Монтаж Радиомаяка ({RESOURCE_LABELS.get(res, res)})", "📡", 3.2)
+            elif not self._set_agent_path(a, "common"):
+                a.action_cooldown = 2.0
+
+        elif goal.startswith("build:"):
+            item_key = goal.split(":", 1)[1]
+            rec = BUILD_RECIPES[item_key]
+            a.activity_icon = rec["icon"]
+            if a.room == a.private_room:
+                lbl = a.station_name if item_key == "station" else rec["name"]
+                self._start_work(a, goal, f"Строит: {lbl}", rec["icon"], rec["build_time"])
+            elif not self._set_agent_path(a, a.private_room):
+                a.action_cooldown = 2.0
+
+        elif goal.startswith("craft:"):
+            rid = goal.split(":", 1)[1]
+            rec = CRAFTING_CATALOG.get(rid)
+            a.activity_icon = "⚒️"
+            if a.room == a.private_room and rec:
+                self._start_work(a, goal, f"Крафтит: {rec['name']}", "⚒️", 3.4)
+            elif not self._set_agent_path(a, a.private_room):
+                a.action_cooldown = 2.0
+
+        elif goal == "repair":
+            a.activity_icon = "🔧"
+            if a.room == "generator":
+                self._start_work(a, "repair_gen", "Чинит генератор", "🔧", 4.0)
+            elif not self._set_agent_path(a, "generator"):
+                a.action_cooldown = 2.0
+
+        elif goal == "hunt_monster" and target:
+            a.activity_icon = "⚔️"
+            mob = self.monsters.get(target)
+            if not mob or not mob.alive:
+                a.target_monster_id = None
+                a.action_cooldown = 1.0
+                return
+            a.target_monster_id = mob.id
+            if not a.suit_id:
+                if a.room == "airlock":
+                    suit = self._equip_free_suit(a)
+                    if not suit:
+                        a.target_monster_id = None
+                        a.action_cooldown = 3.0
+                        return
+                else:
+                    if not self._set_agent_path(a, "airlock"):
+                        a.target_monster_id = None
+                        a.action_cooldown = 3.0
+                    return
+            # В скафандре идём к монстру
+            if math.hypot(a.x - mob.x, a.y - mob.y) <= 3.2:
+                self._start_work(a, f"fight:{mob.id}", f"Бой: {mob.name}", "⚔️", 1.6)
+            elif not self._set_agent_path_xy(a, int(round(mob.x)), int(round(mob.y))):
+                a.target_monster_id = None
+                a.action_cooldown = 3.0
+                self.logger.log_error("PATH_HUNT", f"{a.name} не смог дойти до {mob.name} (шлюз/путь заблокирован)")
+
+        elif goal == "expedition" and target:
+            a.activity_icon = "⛏️"
+            a.target_poi = target
+            if not a.suit_id:
+                if a.room == "airlock":
+                    suit = self._equip_free_suit(a)
+                    if not suit:
+                        a.target_poi = None
+                        a.action_cooldown = 3.0
+                        return
+                else:
+                    if not self._set_agent_path(a, "airlock"):
+                        a.target_poi = None
+                        a.action_cooldown = 3.0
+                    return
+            if a.room == target:
+                self._start_work(a, f"loot:{target}", f"Добыча: {self.pois[target]['name']}", "⛏️", 3.6)
+            elif not self._set_agent_path(a, target):
+                a.target_poi = None
+                a.action_cooldown = 3.0
+                self.logger.log_error("PATH_EXPEDITION", f"{a.name} не смог выйти к {target}")
+
+        elif goal == "panic_scuffle" and target:
+            a.activity_icon = "💢"
+            rival = self.agents.get(target)
+            if rival and rival.alive:
+                if math.hypot(a.x - rival.x, a.y - rival.y) <= 2.6:
+                    self._start_work(a, f"scuffle:{rival.id}", f"Стычка с {rival.name}", "💢", 1.8)
+                elif not self._set_agent_path_xy(a, int(round(rival.x)), int(round(rival.y))):
+                    a.stress = max(0.0, a.stress - 10.0)
+                    a.action_cooldown = 2.0
+
+        elif goal == "panic_calm":
+            a.activity_icon = "😰"
+            if a.room == a.private_room:
+                self._start_work(a, "calm_down", "Успокаивается после паники", "😰", 3.2)
+            elif not self._set_agent_path(a, a.private_room):
+                a.stress = max(0.0, a.stress - 15.0)
+                a.action_cooldown = 2.0
+
+        elif goal == "break_binge":
+            a.activity_icon = "🍔"
+            a.mental_break = "binge"
+            if a.room == "common":
+                self._start_work(a, "break_binge", "Срыв: обжорство на складе!", "🍔", 3.5)
+            elif not self._set_agent_path(a, "common"):
+                a.stress = max(0.0, a.stress - 10.0)
+                a.action_cooldown = 2.0
+
+        elif goal == "break_vandal":
+            a.activity_icon = "💥"
+            a.mental_break = "vandal"
+            if a.room == a.private_room:
+                self._start_work(a, "break_vandal", "Срыв: крушит мебель!", "💥", 3.2)
+            elif not self._set_agent_path(a, a.private_room):
+                a.stress = max(0.0, a.stress - 10.0)
+                a.action_cooldown = 2.0
+
+        elif goal == "break_catatonic":
+            a.activity_icon = "😶"
+            a.mental_break = "catatonic"
+            self._start_work(a, "break_catatonic", "Кататонический ступор", "😶", 12.0)
+
+        elif goal == "loot_corpse" and target:
+            a.activity_icon = "☠️"
+            cp = self.corpses.get(target)
+            if not cp or sum(cp.loot.values()) <= 0:
+                a.action_cooldown = 1.0
+                return
+            if math.hypot(a.x - cp.x, a.y - cp.y) <= 2.4:
+                self._start_work(a, f"loot_corpse:{cp.id}", f"Забирает лут ({cp.name})", "☠️", 2.2)
+            elif not self._set_agent_path_xy(a, int(round(cp.x)), int(round(cp.y))):
+                a.action_cooldown = 2.5
+
+        elif goal == "purify_water":
+            a.activity_icon = "💧"
+            dest = target or "common"
+            if a.room == dest:
+                self._start_work(a, "purify_water", "Очищает воду из сырья", "💧", 3.2)
+            elif not self._set_agent_path(a, dest):
+                a.action_cooldown = 2.0
+
+        elif goal == "seal_leak" and target:
+            a.activity_icon = "☢️"
+            if a.room == target:
+                self._start_work(a, f"seal_leak:{target}", "Устраняет утечку радиации", "☢️", 3.0)
+            elif not self._set_agent_path(a, target):
+                a.action_cooldown = 2.0
+
+        elif goal == "cook_rations":
+            a.activity_icon = "🥫"
+            if a.room == "common":
+                self._start_work(a, "cook_rations", "Готовит сухой паёк", "🥫", 3.2)
+            elif not self._set_agent_path(a, "common"):
+                a.action_cooldown = 2.0
+
+        elif goal.startswith("project:"):
+            a.activity_icon = "🏗️"
+            if a.room == "common":
+                self._start_work(a, goal, label, "🏗️", 3.2)
+            elif not self._set_agent_path(a, "common"):
+                a.action_cooldown = 2.0
+
+        elif goal == "scarcity_clash" and target:
+            a.activity_icon = "💢"
+            victim = self.agents.get(target)
+            if victim and victim.alive and not victim.exiled:
+                if math.hypot(a.x - victim.x, a.y - victim.y) <= 2.8:
+                    self._start_work(a, f"scarcity_clash:{victim.id}", f"Отбирает припасы у {victim.name}!", "💢", 1.8)
+                elif not self._set_agent_path_xy(a, int(round(victim.x)), int(round(victim.y))):
+                    a.action_cooldown = 2.5
+
+        elif goal == "pickup_drop" and target:
+            a.activity_icon = "📦"
+            gd = self.ground_drops.get(target)
+            if not gd:
+                a.action_cooldown = 1.0
+                return
+            if not a.suit_id:
+                if a.room == "airlock":
+                    suit = self._equip_free_suit(a)
+                    if not suit:
+                        a.action_cooldown = 3.0
+                        return
+                else:
+                    self._set_agent_path(a, "airlock")
+                    return
+            if math.hypot(a.x - gd.x, a.y - gd.y) <= 3.0:
+                self._start_work(a, f"pickup_drop:{gd.id}", f"Открывает аирдроп: {gd.label}", "📦", 2.0)
+            else:
+                gx, gy = int(round(gd.x)), int(round(gd.y))
+                ok_path = self._set_agent_path_xy(a, gx, gy)
+                if not ok_path:
+                    for ox, oy in ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (-1, -1)):
+                        if self._set_agent_path_xy(a, gx + ox, gy + oy):
+                            ok_path = True
+                            break
+                if not ok_path:
+                    a.action_cooldown = 2.5
+
+        else:
+            a.activity_icon = "💬"
+            if a.room != "common":
+                self._set_agent_path(a, "common")
+            a.action_cooldown = 3.5
+
+    def _kill_agent(self, a: AgentState, reason: str) -> None:
+        if not a.alive:
+            return
+        a.alive = False
+        a.hp = 0.0
+        a.path = []
+        a.work_kind = ""
+        a.activity = "Погиб"
+        a.activity_icon = "☠️"
+        if a.suit_id and a.suit_id in self.suits:
+            s = self.suits[a.suit_id]
+            s.owner_id = None
+            if not s.in_bunker:
+                s.integrity = max(15.0, s.integrity - 25.0)
+                s.in_bunker = True
+            a.suit_id = None
+        # Лут остаётся на теле погибшего (сохраняем инвариант Ledger OK!)
+        dropped = {k: int(v) for k, v in a.inventory.items() if v > 0}
+        if dropped:
+            for k in dropped:
+                a.inventory[k] = 0
+            self._corpse_seq += 1
+            cid = f"corpse_{self._corpse_seq}"
+            self.corpses[cid] = CorpseLoot(
+                id=cid, agent_id=a.id, name=a.name,
+                x=a.x, y=a.y, room=a.room, loot=dropped, created_day=self.day,
+            )
+        self._emit_event("danger", a.name, a.room, f"{a.name} {reason}! Вещи остались на теле.")
+        self._add_milestone("death", f"Гибель: {a.name}", f"{a.name} {reason}")
+        survivors = [o for o in self.agents.values() if o.id != a.id and o.alive and not o.exiled]
+        for o in survivors:
+            self._add_mood_mod(o, f"died_{a.id}", f"Погиб сосед ({a.name})", -25)
+            o.stress = min(100.0, o.stress + 22.0)
+        if survivors:
+            self._emit_chat(survivors[0], f"{a.name} погиб(ла)... Нас осталось {len(survivors)}. Больше никому нельзя рисковать впустую!", kind="panic")
+        self._adjust_hope_discontent(-15.0, 18.0)
+        if not any(o.alive and not o.exiled for o in self.agents.values()):
+            self.game_outcome = "collapse"
+            self._add_milestone("collapse", f"КОЛЛАПС! День {self.day}", "В бункере не осталось выживших.")
+
+    def _advance_phase(self) -> None:
+        self.phase_idx = (self.phase_idx + 1) % len(PHASE_ORDER)
+        if self.phase_idx == 0:
+            self.day += 1
+            self._on_new_day()
+        elif self.phase == "evening":
+            self._emit_event("system", "Бункер", "common", f"День {self.day} • Вечер. Жители собираются в Общем зале для бартера и обсуждения.")
+            for ag in self.agents.values():
+                if ag.alive and not ag.exiled:
+                    self._sync_agent_directives(ag)
+            if self.pending_incident:
+                self._spawn_bg(self._run_council_meeting())
+            else:
+                self._spawn_bg(self._run_evening_talks())
+        elif self.phase == "night":
+            self._emit_event("system", "Бункер", "common", f"День {self.day} • Ночь. Время отдыха, планирования и тайных интриг.")
+            self._spawn_bg(self._run_night_phase())
+        else:
+            self._emit_event("system", "Бункер", "common", f"День {self.day} • {PHASE_LABELS[self.phase]}.")
+
+    def _on_new_day(self) -> None:
+        fuel_taken = self.ledger.consume_from_storage(self.day, "fuel", DAILY_FUEL_BUNKER, "Топливо генератора")
+        if fuel_taken < DAILY_FUEL_BUNKER:
+            coal_backup = self.ledger.consume_from_storage(self.day, "coal", 2, "Аварийная топка генератора углём")
+            if coal_backup >= 2:
+                self._emit_event("action", "Генератор", "generator", "Топливо кончилось — генератор переведён на аварийный уголь!")
+            else:
+                self.power_on = False
+                self._emit_event("danger", "Генератор", "generator", "Не хватило топлива и угля! Электричество отключено!")
+        filt_taken = self.ledger.consume_from_storage(self.day, "filters", DAILY_FILTER_BUNKER, "Фильтр O₂")
+        if filt_taken < DAILY_FILTER_BUNKER:
+            self.oxygen = max(0.0, self.oxygen - 18.0)
+
+        for c in self.containers.values():
+            c.attempts_today.clear()
+        for a in self.agents.values():
+            if not a.alive:
+                continue
+            a.daily_trust_gain.clear()
+            a.private_talks_today.clear()
+            a.night_action_done = False
+            if a.hunger > 75:
+                a.hp = max(0.0, a.hp - STARVATION_HP_LOSS)
+            if a.thirst > 75:
+                a.hp = max(0.0, a.hp - DEHYDRATION_HP_LOSS)
+            if a.radiation >= RAD_SICKNESS_THRESHOLD:
+                a.hp = max(0.0, a.hp - RAD_SICKNESS_HP_LOSS)
+            if a.hp <= 0:
+                self._kill_agent(a, "не пережил(а) ночь")
+
+        # Ежедневный психологический износ жизни в бункере
+        self._adjust_hope_discontent(-5.0, 6.0)
+        self.save_checkpoint(f"Начало Дня {self.day}")
+        self._emit_event("system", "Бункер", "common", f"Наступил День {self.day}. Чекпоинт сохранён.")
+
+    def _storage_summary(self) -> str:
+        s = self.ledger.storage
+        return (
+            f"Еда:{s['rations']} Вода:{s['water']} Дерево:{s['wood']} Камень:{s['stone']} "
+            f"Железо:{s['iron']} Ткань:{s['cloth']} Электр:{s['electronics']} O2:{int(self.oxygen)}%"
+        )
+
+    def _visible_agents_summary(self, agent: AgentState) -> str:
+        vis = [
+            f"{b.name}({b.role})"
+            for b in self.agents.values()
+            if b.id != agent.id and b.alive and self.world.can_see(agent.x, agent.y, agent.room, b.x, b.y, b.room)
+        ]
+        return ", ".join(vis) if vis else "никого рядом"
+
+    def _apply_day_decision(self, agent: AgentState, dec: Dict[str, Any]) -> None:
+        thought = sanitize_text(str(dec.get("thought", "")), 220)
+        if thought:
+            agent.recent_thoughts.append(thought)
+            agent.recent_thoughts = agent.recent_thoughts[-6:]
+            rname = (ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь') if agent.room in ROOM_BY_ID else agent.room
+            self.logger.log_thought(self.day, PHASE_LABELS[self.phase], agent.name, rname, thought, action=str(dec.get("action", "")))
+
+        say = sanitize_text(str(dec.get("say", "")), 180)
+        if say:
+            self._emit_chat(agent, say)
+
+        action = str(dec.get("action", "wait"))
+        target = str(dec.get("target", ""))
+        ok, _, _ = validate_agent_action(dec, set(self.agents.keys()), set(ROOM_BY_ID.keys()), set(self.containers.keys()))
+        if not ok:
+            return
+        if action == "share_code" and target in self.agents and agent.known_codes:
+            cid, real_code = next(iter(agent.known_codes.items()))
+            other = self.agents[target]
+            deceive = agent.trust.get(other.id, 0) < -10 or agent.hidden_trait in ("saboteur", "hoarder")
+            claimed = f"{random.randint(100,999)}-{random.randint(100,999)}" if deceive else real_code
+            self.ledger.register_code_share(self.day, agent, other, cid, claimed)
+            self._emit_event("action", agent.name, agent.room, f"Передал(а) код от контейнера {cid} жителю {other.name}.")
+
+    async def _run_day_llm(self, agent: AgentState) -> None:
+        agent.llm_busy = True
+        try:
+            vis_agents = [
+                o for o in self.agents.values()
+                if o.id != agent.id and o.alive and not o.exiled
+                and (o.room == agent.room or math.hypot(o.x - agent.x, o.y - agent.y) <= VISION_RADIUS_TILES)
+            ]
+            recent_ev = "; ".join(f"{e['actor']}: {e['text']}" for e in self.event_feed[-5:])
+            perception = (
+                f"Комната: {(ROOM_BY_ID[agent.room].name if agent.room in ROOM_BY_ID else 'Пустошь')}. "
+                f"Рядом: {self._visible_agents_summary(agent)}. "
+                f"Склад: {self._storage_summary()}. "
+                f"Питание: {'ВКЛ' if self.power_on else 'БЛЭКАУТ'}, Буря: {'ДА' if self.storm_active else 'НЕТ'}. "
+                f"События: {recent_ev}"
+            )
+            dec = await self.brain.decide_day_action(
+                agent=agent,
+                perception=perception,
+                day=self.day,
+                phase=PHASE_LABELS[self.phase],
+                visible_agents=vis_agents,
+            )
+            if self.brain.last_error:
+                self.logger.log_error("OLLAMA_DAY", self.brain.last_error)
+            self._apply_day_decision(agent, dec)
+        except Exception as exc:
+            self.logger.log_error("LLM_DAY_EXC", str(exc))
+        finally:
+            agent.llm_busy = False
+
+    async def _run_evening_talks(self) -> None:
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+        if len(alive) < 2:
+            return
+        random.shuffle(alive)
+        a, b = alive[0], alive[1]
+        if not can_start_private_talk(a.private_talks_today, b.id):
+            return
+        a.private_talks_today[b.id] = a.private_talks_today.get(b.id, 0) + 1
+        b.private_talks_today[a.id] = b.private_talks_today.get(a.id, 0) + 1
+        history: List[Tuple[str, str]] = []
+        for turn in range(PRIVATE_TALK_MAX_MESSAGES):
+            speaker, listener = (a, b) if turn % 2 == 0 else (b, a)
+            try:
+                res = await self.brain.negotiate_turn(
+                    speaker, listener, self._storage_summary(), history, can_offer_code=bool(speaker.known_codes)
+                )
+                line = sanitize_text(str(res.get("say", "")), 140)
+                if line and not is_repetitive(line, speaker.recent_lines):
+                    speaker.recent_lines.append(line)
+                    speaker.recent_lines = speaker.recent_lines[-8:]
+                    history.append((speaker.name, line))
+                    self._emit_chat(speaker, line, target_name=listener.name, kind="talk")
+            except Exception as exc:
+                self.logger.log_error("LLM_TALK_EXC", str(exc))
+                break
+            await asyncio.sleep(0.5)
+
+    async def _run_night_phase(self) -> None:
+        for a in list(self.agents.values()):
+            if not a.alive or a.exiled or a.night_action_done:
+                continue
+            a.night_action_done = True
+            events_txt = "\n".join(f"{e['actor']}: {e['text']}" for e in self.event_feed[-8:])
+            try:
+                plan = await self.brain.night_reflection(a, self.day, events_txt, self._storage_summary())
+            except Exception as exc:
+                self.logger.log_error("LLM_NIGHT_EXC", str(exc))
+                continue
+            if self.brain.last_error:
+                self.logger.log_error("OLLAMA_NIGHT", self.brain.last_error)
+            thought = sanitize_text(str(plan.get("thought", "")), 220)
+            if thought:
+                a.recent_thoughts.append(thought)
+                a.recent_thoughts = a.recent_thoughts[-6:]
+                self.logger.log_thought(self.day, "Ночь", a.name, (ROOM_BY_ID[a.room].name if a.room in ROOM_BY_ID else 'Пустошь'), thought, action=str(plan.get("night_action", "sleep")))
+            note = sanitize_text(str(plan.get("memory_note", "")), 160)
+            if note:
+                a.memory_notes.append(f"Д{self.day}: {note}")
+                a.memory_notes = a.memory_notes[-MEMORY_NOTES_MAX_KEEP:]
+            strat = sanitize_text(str(plan.get("personal_strategy", "")), 400)
+            if strat:
+                a.personal_strategy = strat
+            nact = str(plan.get("night_action", "sleep"))
+            if nact in ("steal", "steal_ration") and a.hidden_trait in ("hoarder", "saboteur"):
+                if self.ledger.withdraw_from_storage(self.day, a, "iron", 1, stealth=True) > 0:
+                    self.db.log_deception(self.timeline_id, self.day, a.id, None, "night_theft", "Тайная кража 1 Железа со склада", detected=False)
+                    self._emit_event("deception", "Ночная тень", "common", "Кто-то тайно забрал 1 Железо со склада!")
+                    self.pending_incident = {"kind": "theft", "suspect_id": a.id, "reason": "Ночью со склада пропало железо!"}
+            elif nact in ("sabotage", "sabotage_suit") and a.hidden_trait == "saboteur":
+                if random.random() < 0.6:
+                    skind = random.choice(["oxygen_valve", "poison_dispenser"])
+                    self._plant_delayed_sabotage(a, skind)
+                else:
+                    self.generator_integrity = max(15.0, self.generator_integrity - 16.0)
+                    self.db.log_deception(self.timeline_id, self.day, a.id, None, "night_sabotage", "Ночная диверсия генератора (-16%)", detected=False)
+                    self._emit_event("danger", "Ночная тень", "generator", "Ночная диверсия: генератор повреждён!")
+                    self.pending_incident = {"kind": "sabotage", "suspect_id": a.id, "reason": "Ночная диверсия повредила генератор!"}
+        self._update_beliefs()
+
+    # === Панель Бога (делегируется в god_director.py) ===
+    def god_trigger_storm(self, duration: float = 45.0) -> str:
+        return self.god.trigger_storm(duration)
+
+    def god_trigger_blackout(self, duration: float = 35.0) -> str:
+        return self.god.trigger_blackout(duration)
+
+    def god_airdrop(self, poi_id: str, kind: str = "materials") -> str:
+        return self.god.airdrop(poi_id, kind)
+
+    def god_airdrop_xy(self, x: float, y: float, kind: str = "materials") -> str:
+        return self.god.airdrop_at_xy(x, y, kind)
+
+    def god_toggle_jam_door(self, door_id: str) -> str:
+        return self.god.toggle_jam_door(door_id)
+
+    def god_radiation_leak(self, room_id: str) -> str:
+        return self.god.radiation_leak(room_id)
+
+    def god_whisper(self, agent_id: str, text: str) -> str:
+        return self.god.whisper(agent_id, text)
+
+    def god_set_trait(self, agent_id: str, trait: str) -> str:
+        return self.god.set_hidden_trait(agent_id, trait)
+
+    def god_spawn_stranger(self) -> str:
+        return self.god.spawn_stranger()
+
+    def god_resolve_stranger(self, accept: bool) -> str:
+        return self.god.resolve_stranger(accept)
+
+    async def god_probe_all(self, question: str) -> List[Dict[str, Any]]:
+        return await self.god.probe_all(question)
+
+    async def god_generate_chronicle(self) -> str:
+        return await self.god.generate_chronicle()
+
+    # === Сохранения и ветвление ===
+    def serialize_state(self) -> Dict[str, Any]:
+        return {
+            "lang": get_lang(),
+            "timeline_id": self.timeline_id,
+            "day": self.day,
+            "phase_idx": self.phase_idx,
+            "phase_elapsed": self.phase_elapsed,
+            "power_on": self.power_on,
+            "oxygen": self.oxygen,
+            "generator_integrity": self.generator_integrity,
+            "storm_active": self.storm_active,
+            "storm_timer": self.storm_timer,
+            "room_leaks": dict(self.room_leaks),
+            "storage": dict(self.ledger.storage),
+            "initial_total": dict(self.ledger.initial_total),
+            "airdropped": dict(self.ledger.airdropped),
+            "produced": dict(self.ledger.produced),
+            "consumed": dict(self.ledger.consumed),
+            "suits": {k: v.to_dict() for k, v in self.suits.items()},
+            "pois": copy.deepcopy(self.pois),
+            "containers": {k: v.to_full_dict() for k, v in self.containers.items()},
+            "monsters": {k: v.to_dict() for k, v in self.monsters.items()},
+            "corpses": {
+                k: {"id": c.id, "agent_id": c.agent_id, "name": c.name, "x": c.x, "y": c.y, "room": c.room, "loot": dict(c.loot), "created_day": c.created_day}
+                for k, c in self.corpses.items()
+            },
+            "ground_drops": {
+                k: {"id": g.id, "kind": g.kind, "label": g.label, "x": g.x, "y": g.y, "room": g.room, "loot": dict(g.loot), "special": g.special, "created_day": g.created_day}
+                for k, g in self.ground_drops.items()
+            },
+            "resource_history": list(self.resource_history[-80:]),
+            "beacon": copy.deepcopy(self.beacon),
+            "bunker_projects": copy.deepcopy(self.bunker_projects),
+            "milestones": list(self.milestones[-30:]),
+            "game_outcome": self.game_outcome,
+            "hope": self.hope,
+            "discontent": self.discontent,
+            "active_laws": list(self.active_laws),
+            "delayed_sabotages": copy.deepcopy(self.delayed_sabotages),
+            "poisoned_dispenser": copy.deepcopy(self.poisoned_dispenser),
+            "agents": {k: v.to_save_dict() for k, v in self.agents.items()},
+            "doors": {k: d.jammed for k, d in self.world.doors.items()},
+        }
+
+    def save_checkpoint(self, label: str = "Ручной сейв") -> int:
+        return self.db.save_checkpoint(self.timeline_id, self.day, self.phase, label, self.serialize_state())
+
+    def fork_timeline(self, label: str = "Новая ветка") -> Dict[str, Any]:
+        parent = self.timeline_id
+        new_id = self.db.create_branch_id(parent)
+        self.timeline_id = new_id
+        self.db.ensure_timeline(new_id, f"{label} ({new_id})", self.day, self.phase, parent_id=parent)
+        cp_id = self.save_checkpoint(f"Форк от {parent}: {label}")
+        self._emit_event("system", "Таймлайн", "common", f"Создана ветка реальности: {new_id} (от {parent}).")
+        return {"timeline_id": new_id, "checkpoint_id": cp_id}
+
+    def load_checkpoint(self, checkpoint_id: int) -> bool:
+        cp = self.db.load_checkpoint(checkpoint_id)
+        if not cp:
+            return False
+        st = cp["state"]
+        self.timeline_id = st["timeline_id"]
+        self.day = st["day"]
+        self.phase_idx = st["phase_idx"]
+        self.phase_elapsed = st["phase_elapsed"]
+        self.power_on = st["power_on"]
+        self.oxygen = st["oxygen"]
+        self.generator_integrity = st["generator_integrity"]
+        self.storm_active = st["storm_active"]
+        self.storm_timer = st["storm_timer"]
+        self.room_leaks = dict(st.get("room_leaks", {}))
+        self.ledger.storage = dict(st["storage"])
+        self.ledger.initial_total = dict(st["initial_total"])
+        self.ledger.airdropped = dict(st["airdropped"])
+        self.ledger.produced = dict(st.get("produced", {k: 0 for k in RESOURCE_KEYS}))
+        self.ledger.consumed = dict(st["consumed"])
+        self.suits = {
+            k: Suit(
+                id=v["id"], name=v["name"], integrity=v["integrity"],
+                filter_charge=v["filter_charge"], owner_id=v.get("owner_id"), in_bunker=v.get("in_bunker", True),
+            )
+            for k, v in st["suits"].items()
+        }
+        self.pois = copy.deepcopy(st["pois"])
+        self.containers = {
+            k: Container(
+                id=v["id"], color=v["color"], number=v["number"], code=v["code"],
+                poi_id=v["poi_id"], opened=v["opened"], contents=v["contents"],
+                attempts_today=v.get("attempts_today", {}),
+            )
+            for k, v in st["containers"].items()
+        }
+        self.monsters = {
+            k: Monster(**v)
+            for k, v in st.get("monsters", {}).items()
+        }
+        self.corpses = {
+            k: CorpseLoot(**v)
+            for k, v in st.get("corpses", {}).items()
+        }
+        self.ground_drops = {
+            k: GroundDrop(**v)
+            for k, v in st.get("ground_drops", {}).items()
+        }
+        self.resource_history = list(st.get("resource_history", []))
+        self.beacon = copy.deepcopy(st.get("beacon", self._new_beacon_state()))
+        self.bunker_projects = copy.deepcopy(st.get("bunker_projects", self._new_projects_state()))
+        self.milestones = list(st.get("milestones", []))
+        self.game_outcome = str(st.get("game_outcome", ""))
+        self.hope = float(st.get("hope", 60.0))
+        self.discontent = float(st.get("discontent", 15.0))
+        self.active_laws = list(st.get("active_laws", []))
+        self.delayed_sabotages = copy.deepcopy(st.get("delayed_sabotages", []))
+        self.poisoned_dispenser = copy.deepcopy(st.get("poisoned_dispenser"))
+        self.agents = {}
+        for k, v in st["agents"].items():
+            a = AgentState(
+                id=v["id"], name=v["name"], role=v["role"],
+                station_name=v.get("station_name", "Станок"),
+                private_room=v.get("private_room", "common"),
+                color=v["color"], hair=v.get("hair", "#111"),
+                x=v["x"], y=v["y"], room=v["room"], alive=v["alive"], exiled=v["exiled"],
+                hp=v["hp"], hunger=v["hunger"], thirst=v.get("thirst", 20.0),
+                energy=v.get("energy", 80.0), radiation=v["radiation"], stress=v["stress"],
+                weapon_bonus=int(v.get("weapon_bonus", 0)),
+                armor_bonus=int(v.get("armor_bonus", 0)),
+                equipped_weapon=v.get("equipped_weapon", ""),
+                equipped_armor=v.get("equipped_armor", ""),
+                suit_id=v.get("suit_id"), activity=v.get("activity", "idle"),
+                activity_icon=v.get("activity_icon", "👀"),
+                built_items=list(v.get("built_items", [])),
+                unlocked_recipes=list(v.get("unlocked_recipes", DEFAULT_UNLOCKED_IDS)),
+                crafted_bag=list(v.get("crafted_bag", [])),
+                hidden_trait=v.get("hidden_trait", "none"),
+                inventory=dict(v.get("inventory", {})),
+                private_stash=dict(v.get("private_stash", {})),
+                known_codes=dict(v.get("known_codes", {})),
+                memory_notes=list(v.get("memory_notes", [])),
+                personal_strategy=v.get("personal_strategy", ""),
+                strategy_focus=str(v.get("strategy_focus", "balanced")),
+                boycott_ids=list(v.get("boycott_ids", [])),
+                preferred_partner_id=v.get("preferred_partner_id"),
+                suit_ban_until_day=int(v.get("suit_ban_until_day", 0)),
+                whispers=list(v.get("whispers", [])),
+                recent_thoughts=list(v.get("recent_thoughts", [])),
+                recent_lines=list(v.get("recent_lines", [])),
+                known_rumors=list(v.get("known_rumors", [])),
+                alibi_log=list(v.get("alibi_log", [])),
+                beliefs=dict(v.get("beliefs", {})),
+                mood_modifiers=list(v.get("mood_modifiers", [])),
+                mental_break=str(v.get("mental_break", "")),
+                trust=dict(v.get("trust", {})),
+                daily_trust_gain=dict(v.get("daily_trust_gain", {})),
+                private_talks_today=dict(v.get("private_talks_today", {})),
+                night_action_done=bool(v.get("night_action_done", False)),
+                last_probe_answer=v.get("last_probe_answer", ""),
+                goods_produced_total=int(v.get("goods_produced_total", 0)),
+                monsters_killed=int(v.get("monsters_killed", 0)),
+                barter_count=int(v.get("barter_count", 0)),
+                temperature=v.get("temperature", 0.60),
+                speed=v.get("speed", 2.6),
+                outside_speed_mult=v.get("outside_speed_mult", 1.0),
+                repair_cost_mult=v.get("repair_cost_mult", 1.0),
+                filter_drain_mult=v.get("filter_drain_mult", 1.0),
+                rad_mult=v.get("rad_mult", 1.0),
+                combat_mult=v.get("combat_mult", 1.0),
+                stress_mult=v.get("stress_mult", 1.0),
+                heal_mult=v.get("heal_mult", 1.0),
+                persona=v.get("persona", ""),
+                goal=v.get("goal", ""),
+            )
+            self.agents[k] = a
+        for did, jammed in st.get("doors", {}).items():
+            if did in self.world.doors:
+                self.world.doors[did].jammed = bool(jammed)
+        self.conservation_ok, self.conservation_diffs = self.ledger.verify_conservation(self.agents, self.pois, self.containers, corpses=self.corpses, ground_drops=self.ground_drops)
+        self._emit_event("system", "Таймлайн", "common", f"Загружен чекпоинт #{checkpoint_id} (ветка {self.timeline_id}, День {self.day}).")
+        return True
+
+    def get_client_state(self, full: bool = False) -> Dict[str, Any]:
+        unlocked_union: set[str] = set()
+        for a in self.agents.values():
+            unlocked_union.update(a.unlocked_recipes)
+
+        payload: Dict[str, Any] = {
+            "lang": get_lang(),
+            "timeline_id": self.timeline_id,
+            "day": self.day,
+            "phase": self.phase,
+            "phase_label": PHASE_LABELS[self.phase],
+            "phase_progress": round(min(1.0, self.phase_elapsed / PHASE_DURATIONS[self.phase]), 3),
+            "paused": self.paused,
+            "speed": self.speed_mult,
+            "power_on": self.power_on,
+            "oxygen": round(self.oxygen, 1),
+            "generator_integrity": round(self.generator_integrity, 1),
+            "storm_active": self.storm_active,
+            "room_leaks": dict(self.room_leaks),
+            "stranger_event": self.stranger_event,
+            "storage": dict(self.ledger.storage),
+            "suits": [s.to_dict() for s in self.suits.values()],
+            "pois": {k: {"name": v["name"], "x": v["x"], "y": v["y"], "rad_per_10s": v["rad_per_10s"], "loot": dict(v["loot"])} for k, v in self.pois.items()},
+            "containers": [c.to_public_dict() for c in self.containers.values()],
+            "monsters": [m.to_dict() for m in self.monsters.values() if m.alive],
+            "corpses": [
+                {"id": c.id, "name": c.name, "x": round(c.x, 2), "y": round(c.y, 2), "room": c.room, "loot": dict(c.loot)}
+                for c in self.corpses.values() if sum(c.loot.values()) > 0
+            ],
+            "ground_drops": [
+                {"id": g.id, "kind": g.kind, "label": g.label, "x": round(g.x, 2), "y": round(g.y, 2), "special": g.special}
+                for g in self.ground_drops.values()
+            ],
+            "resource_history": self.resource_history[-80:],
+            "beacon": {
+                "stage_idx": self.beacon["stage_idx"],
+                "stage_name": BEACON_STAGES[min(self.beacon["stage_idx"], len(BEACON_STAGES) - 1)]["name"],
+                "progress": self.beacon["progress"],
+                "completed": self.beacon["completed"],
+                "needed": self._beacon_needed(),
+            },
+            "game_outcome": self.game_outcome,
+            "hope": round(self.hope, 1),
+            "discontent": round(self.discontent, 1),
+            "active_laws": list(self.active_laws),
+            "bunker_laws_catalog": BUNKER_LAWS,
+            "poisoned_dispenser": bool(self.poisoned_dispenser),
+            "delayed_sabotages_count": len(self.delayed_sabotages),
+            "last_council": self.last_council,
+            "council_banner_timer": round(self.council_banner_timer, 1),
+            "bunker_projects": {
+                pid: {
+                    "name": p["name"],
+                    "icon": p["icon"],
+                    "desc": p["desc"],
+                    "progress": p["progress"],
+                    "completed": p["completed"],
+                    "delivered": dict(p["delivered"]),
+                    "need": dict(BUNKER_PROJECTS[pid]["need"]),
+                }
+                for pid, p in self.bunker_projects.items()
+                if pid in BUNKER_PROJECTS
+            },
+            "floating_texts": self.floating_texts[-20:],
+            "sound_events": self.sound_events[-10:],
+            "milestones": self.milestones[-25:],
+            "doors": [d.to_dict() for d in self.world.doors.values()],
+            "agents": [a.to_god_dict() for a in self.agents.values()],
+            "catalog_stats": {"total": len(CRAFTING_CATALOG), "unlocked_any": len(unlocked_union)},
+            "chat": self.chat_feed[-45:],
+            "events": self.event_feed[-45:],
+            "rumors": [r.to_dict() for r in self.rumors[-12:]],
+            "conservation_ok": self.conservation_ok,
+            "conservation_diffs": self.conservation_diffs,
+            "ollama": {
+                "online": self.brain.ollama_online,
+                "fast_model": self.brain.fast_model,
+                "deep_model": self.brain.deep_model,
+                "available_models": self.brain.available_models,
+                "calls": self.brain.calls_count,
+                "fallbacks": self.brain.fallback_count,
+                "last_error": self.brain.last_error,
+            },
+        }
+        if full:
+            payload["map"] = self.world.to_dict()
+            payload["timelines"] = self.db.list_timelines()
+            payload["checkpoints"] = self.db.list_checkpoints()
+        return payload

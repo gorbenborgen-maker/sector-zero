@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SECTOR ZERO v1.0 — Выживание, 1000 крафтов, Монстры и Бартер</title>
+  <link rel="stylesheet" href="/static/style.css?v=1" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot" id="ws-dot"></span>
+      <strong>SECTOR ZERO v1.0</strong>
+      <span class="badge" id="timeline-badge">Ветка 1</span>
+      <span class="badge phase" id="phase-badge">День 1 • Утро</span>
+      <span class="badge" id="alive-badge" style="border-color:#22c55e;color:#86efac" title="Живые жители (смерть необратима!)">👥 6/6</span>
+      <span class="badge" id="beacon-badge" style="border-color:#38bdf8;color:#7dd3fc">📡 Маяк 0%</span>
+      <span class="badge" id="purifier-badge" style="border-color:#0ea5e9;color:#7dd3fc" title="Проект «Водоочиститель»: очистка угля+ткани в 2 воды">💧 0%</span>
+      <span class="badge" id="armory-badge" style="border-color:#a855f7;color:#d8b4fe" title="Проект «Арсенал шлюза»: -30% износа скафандров и +3 атаки">🛡️ 0%</span>
+      <span class="badge" id="hope-badge" style="border-color:#22c55e;color:#86efac" title="Надежда бункера (Frostpunk)">🌟 60%</span>
+      <span class="badge" id="discontent-badge" style="border-color:#f97316;color:#fdba74" title="Недовольство бункера (бунт при 100%)">🔥 15%</span>
+    </div>
+
+    <div class="resources-bar" id="resources-bar"></div>
+
+    <div class="controls">
+      <button id="btn-lang" class="btn" title="Language / Язык">🌐 RU</button>
+      <button id="btn-sound" class="btn" title="Звуковые эффекты">🔊</button>
+      <button id="btn-pause" class="btn">Пауза</button>
+      <button class="btn speed-btn active" data-speed="1">x1</button>
+      <button class="btn speed-btn" data-speed="2">x2</button>
+      <button class="btn speed-btn" data-speed="4">x4</button>
+      <button id="btn-reset" class="btn danger">Сброс</button>
+    </div>
+  </header>
+
+  <section class="modelbar">
+    <div class="model-status">
+      <span id="ollama-pill" class="pill off">Ollama: проверка…</span>
+      <label>День:
+        <select id="select-fast-model"></select>
+      </label>
+      <label>Ночь:
+        <select id="select-deep-model"></select>
+      </label>
+      <button id="btn-apply-models" class="btn small">Применить</button>
+      <a href="/api/logs/errors" download="errors.log" class="btn small" title="Скачать logs/errors.log">📥 Лог ошибок</a>
+      <a href="/api/logs/dialogs" download="thoughts_and_dialogs.log" class="btn small" title="Скачать logs/thoughts_and_dialogs.log">📥 Лог диалогов</a>
+    </div>
+    <div class="phase-progress-wrap" title="Прогресс текущей фазы">
+      <div class="phase-progress-bar" id="phase-progress-bar"></div>
+    </div>
+  </section>
+
+  <main class="layout">
+    <div class="left-col">
+      <div class="canvas-wrap">
+        <canvas id="world-canvas" width="1040" height="600"></canvas>
+        <div id="outcome-banner" class="stranger-banner hidden" style="top:14px;bottom:auto;background:rgba(15,23,42,0.94);border-color:#38bdf8;"></div>
+        <div id="council-banner" class="council-banner hidden">
+          <div class="council-head">
+            <strong id="council-title">⚖️ СОВЕТ БУНКЕРА</strong>
+            <button id="btn-council-close" class="btn small">✕</button>
+          </div>
+          <div id="council-reason" class="council-reason"></div>
+          <div id="council-votes" class="council-votes"></div>
+          <div id="council-verdict" class="council-verdict"></div>
+        </div>
+        <div id="stranger-banner" class="stranger-banner hidden">
+          <div>
+            <strong>🚪 Незнакомец у шлюза!</strong>
+            <span id="stranger-desc"></span>
+          </div>
+          <div class="stranger-actions">
+            <button id="btn-stranger-accept" class="btn success small">Впустить</button>
+            <button id="btn-stranger-reject" class="btn danger small">Прогнать</button>
+          </div>
+        </div>
+      </div>
+
+      <section class="observer-strip">
+        <div class="strip-head">
+          <span>👥 СТАТУС ЖИТЕЛЕЙ (кликните для инспектора и траектории)</span>
+          <span class="legend">Комната: 🛏 Кровать • 🛠 Верстак • 🗄 Шкаф • ⚙️ Станок | 📜 Чертежи/1000</span>
+        </div>
+        <div class="observer-grid" id="observer-grid"></div>
+      </section>
+    </div>
+
+    <aside class="right-col">
+      <section class="chat-panel">
+        <div class="panel-head">
+          <span>💬 ЖИВОЙ ЧАТ БУНКЕРА</span>
+          <div style="display:flex;gap:4px;align-items:center;">
+            <button class="btn small chat-filter active" data-cfilter="all">Все</button>
+            <button class="btn small chat-filter" data-cfilter="dialogs">Диалоги</button>
+            <button class="btn small chat-filter" data-cfilter="conflict">Конфликты</button>
+            <button class="btn small chat-filter" data-cfilter="selected">Выбр.</button>
+          </div>
+        </div>
+        <div class="chat-feed" id="chat-feed"></div>
+        <button id="chat-jump-bottom" class="chat-jump-btn hidden">↓ Новые сообщения</button>
+      </section>
+
+      <section class="tools-panel">
+        <div class="tabs">
+          <button class="tab active" data-tab="god">Бог</button>
+          <button class="tab" data-tab="agent">Житель</button>
+          <button class="tab" data-tab="catalog">Крафт</button>
+          <button class="tab" data-tab="analytics">Графы</button>
+          <button class="tab" data-tab="events">События</button>
+          <button class="tab" data-tab="timelines">Сейвы</button>
+        </div>
+
+        <!-- Вкладка: Панель Бога -->
+        <div class="tab-body active" id="tab-god">
+          <div class="section-title" data-i18n="secDisasters">Катастрофы и мир</div>
+          <div class="grid-2">
+            <button id="god-storm" class="btn warn">☢ Буря (45с)</button>
+            <button id="god-blackout" class="btn danger">⚡ Блэкаут (35с)</button>
+            <button id="god-stranger" class="btn">🚪 Незнакомец</button>
+            <button id="god-jam-airlock" class="btn">🔒 Заклинить шлюз</button>
+            <button id="god-council" class="btn warn" style="grid-column:span 2;">⚖️ Созвать Совет бункера</button>
+          </div>
+
+          <div class="section-title" data-i18n="secLaws">📜 Законы бункера (Книга законов)</div>
+          <div id="god-laws-grid" class="grid-2">
+            <button class="btn small law-btn" data-law="work_for_food" title="Без добычи/крафта — нет доступа к еде">⚒ Трудовая повинность</button>
+            <button class="btn small law-btn" data-law="beacon_priority" title="Сборка Радиомаяка важнее личного комфорта">📡 Приоритет Маяка</button>
+            <button class="btn small law-btn" data-law="curfew" title="Ночью все обязаны спать в комнатах">🌙 Комендантский час</button>
+            <button class="btn small law-btn" data-law="suit_first" title="Приоритет ремонта скафандров">🦺 Сначала скафандры</button>
+            <button class="btn small law-btn" data-law="open_barter" style="grid-column:span 2;" title="Свободный бартер и +Надежда">🤝 Свободный бартер</button>
+          </div>
+
+          <div class="inline-row">
+            <select id="leak-room">
+              <option value="common">Общий зал</option>
+              <option value="generator">Генераторная</option>
+              <option value="medbay">Медблок</option>
+              <option value="room_eng">Комната Виктора</option>
+              <option value="room_stalker">Комната Лисы</option>
+              <option value="room_medic">Комната Алисы</option>
+              <option value="room_hacker">Комната Кота</option>
+              <option value="room_qm">Комната Марка</option>
+              <option value="room_guard">Комната Грома</option>
+            </select>
+            <button id="god-leak" class="btn warn small">☢ Утечка</button>
+          </div>
+
+          <div class="section-title" data-i18n="secAirdrop">Аирдроп в Пустошь</div>
+          <div class="inline-row">
+            <select id="airdrop-poi">
+              <option value="poi_forest">Роща (Дерево)</option>
+              <option value="poi_quarry">Карьер (Камень)</option>
+              <option value="poi_iron_vein">Железная жила</option>
+              <option value="poi_market">Супермаркет</option>
+              <option value="poi_pharmacy">Аптека</option>
+              <option value="poi_convoy">Конвой</option>
+              <option value="poi_military">Военный блокпост</option>
+            </select>
+            <select id="airdrop-kind">
+              <option value="materials">Сырьё (дерево/железо/ткань)</option>
+              <option value="blueprints">Обрывки чертежей</option>
+              <option value="supplies">Еда и вода</option>
+              <option value="meds">Медикаменты</option>
+              <option value="pistol">🔫 Боевой пистолет</option>
+              <option value="kompromat">💾 Флешка с компроматом</option>
+            </select>
+          </div>
+          <div class="grid-2">
+            <button id="god-airdrop" class="btn">📦 В точку</button>
+            <button id="god-airdrop-click" class="btn warn">📍 Клик по Пустоши</button>
+          </div>
+
+          <div class="section-title" data-i18n="secTrait">Скрытая черта жителя</div>
+          <div class="inline-row">
+            <select id="trait-agent"></select>
+            <select id="trait-value">
+              <option value="none">Нет черты</option>
+              <option value="saboteur">Саботажник</option>
+              <option value="hoarder">Крыса</option>
+              <option value="paranoid">Параноик</option>
+            </select>
+            <button id="god-set-trait" class="btn small">OK</button>
+          </div>
+
+          <div class="section-title" data-i18n="secWhisper">Шёпот в голову</div>
+          <select id="whisper-agent" class="full-select"></select>
+          <div class="inline-row">
+            <input id="whisper-text" type="text" placeholder="Напр.: Пора чинить скафандр!" />
+            <button id="god-whisper" class="btn small">Шепнуть</button>
+          </div>
+
+          <div class="section-title" data-i18n="secProbe">Сканер мыслей (Agent Probe)</div>
+          <div class="inline-row">
+            <input id="probe-question" type="text" value="Что ты строишь и с кем меняешься по бартеру?" />
+            <button id="god-probe" class="btn small">Скан</button>
+          </div>
+          <div id="probe-results" class="probe-results"></div>
+
+          <div class="section-title">Хроника бункера</div>
+          <button id="god-chronicle" class="btn full">📜 Собрать хронику ветки</button>
+          <div id="chronicle-box" class="chronicle-box hidden"></div>
+        </div>
+
+        <!-- Вкладка: Житель -->
+        <div class="tab-body" id="tab-agent">
+          <div id="agent-inspector" class="inspector-empty">
+            Кликните по жителю на карте или в карточках снизу.
+          </div>
+        </div>
+
+        <!-- Вкладка: Каталог 1000 рецептов -->
+        <div class="tab-body" id="tab-catalog">
+          <div class="section-title" id="catalog-header">Каталог рецептов (0/1000 открыто)</div>
+          <div class="inline-row">
+            <input id="cat-search" type="text" placeholder="Поиск по 1000 рецептам…" />
+            <button id="cat-refresh" class="btn small">Найти</button>
+          </div>
+          <div class="inline-row">
+            <select id="cat-filter">
+              <option value="">Все категории</option>
+              <option value="furniture">🛏 Мебель и база</option>
+              <option value="tools">⛏ Инструменты</option>
+              <option value="weapons">⚔️ Оружие</option>
+              <option value="armor">🛡 Защита и броня</option>
+              <option value="suit_parts">🧰 Запчасти скафандра</option>
+              <option value="electronics">🔌 Электроника</option>
+              <option value="chemistry">🧪 Медицина и химия</option>
+              <option value="food_tech">🥫 Еда и вода</option>
+              <option value="barter_goods">📦 Бартерные товары</option>
+              <option value="relics">💎 Модули и реликвии</option>
+            </select>
+            <label style="display:flex;align-items:center;gap:4px;font-size:11px;white-space:nowrap">
+              <input type="checkbox" id="cat-only-open" /> Открытые
+            </label>
+          </div>
+          <div id="catalog-list" class="cp-list"></div>
+        </div>
+
+
+        <!-- Вкладка: Аналитика (Граф доверия + Графики ресурсов) -->
+        <div class="tab-body" id="tab-analytics">
+          <div class="section-title">Граф доверия между жителями</div>
+          <canvas id="trust-graph-canvas" width="320" height="225" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;margin-bottom:8px;"></canvas>
+          <div class="section-title">Динамика ресурсов бункера</div>
+          <canvas id="resource-chart-canvas" width="320" height="185" style="width:100%;background:#0b1220;border:1px solid #1e293b;border-radius:8px;"></canvas>
+          <div class="muted" style="font-size:10px;margin-top:4px;">🟢 Еда · 🔵 Вода · 🟠 Топливо · ⚪ Сырьё · 🟣 Товары</div>
+        </div>
+
+        <!-- Вкладка: События -->
+        <div class="tab-body" id="tab-events">
+          <div class="section-title" data-i18n="secMilestones">⭐ Ключевые вехи сюжета</div>
+          <div id="milestones-feed" class="list-box" style="max-height:110px;overflow-y:auto;margin-bottom:8px;"></div>
+          <div class="section-title" data-i18n="secAllEvents">Все события</div>
+          <div id="events-feed" class="events-feed"></div>
+        </div>
+
+        <!-- Вкладка: Сейвы и таймлайны -->
+        <div class="tab-body" id="tab-timelines">
+          <div class="section-title" data-i18n="secCheckpoints">Чекпоинты и ветвление</div>
+          <div class="inline-row">
+            <input id="fork-label" type="text" placeholder="Название ветки/сейва" />
+            <button id="btn-save-cp" class="btn small">Сейв</button>
+            <button id="btn-fork" class="btn warn small">Форк</button>
+          </div>
+          <div class="section-title" data-i18n="secSavedPoints">Сохранённые точки</div>
+          <div id="checkpoints-list" class="cp-list"></div>
+        </div>
+      </section>
+    </aside>
+  </main>
+
+  <script src="/static/i18n.js?v=1"></script>
+  <script src="/static/sound_fx.js?v=1"></script>
+  <script src="/static/canvas_renderer.js?v=1"></script>
+  <script src="/static/app.js?v=1"></script>
+</body>
+</html>

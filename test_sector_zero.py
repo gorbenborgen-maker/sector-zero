@@ -1,0 +1,395 @@
+"""Автотесты SECTOR ZERO v2: 1000 рецептов, личные двери, бартер, ремонт скафандра за ресурсы, анти-луп шлюза и логи."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from crafting_catalog import CRAFTING_CATALOG, DEFAULT_UNLOCKED_IDS, LOCKED_RECIPE_IDS
+from engine import SectorZeroEngine
+from llm_brain import LLMBrain, is_mostly_english, is_repetitive
+from logger_io import SimFileLogger
+from save_db import SaveDatabase
+
+
+class TestSectorZeroV2(unittest.TestCase):
+    def setUp(self) -> None:
+        self._tmp = tempfile.TemporaryDirectory()
+        self.db = SaveDatabase(Path(self._tmp.name) / "test_v2.db")
+        self.brain = LLMBrain()
+        self.engine = SectorZeroEngine(db=self.db, brain=self.brain)
+        self.engine.logger = SimFileLogger(Path(self._tmp.name) / "logs")
+
+    def tearDown(self) -> None:
+        self.db.close()
+        self._tmp.cleanup()
+
+    def test_01_catalog_has_1000_recipes_with_few_unlocked(self) -> None:
+        self.assertEqual(len(CRAFTING_CATALOG), 1000)
+        self.assertEqual(len(DEFAULT_UNLOCKED_IDS), 20)
+        self.assertEqual(len(LOCKED_RECIPE_IDS), 980)
+
+    def test_02_private_room_door_owner_lock(self) -> None:
+        # Дверь Виктора (5, 9) пускает только eng и блокирует остальных
+        self.assertTrue(self.engine.world.is_walkable(5, 9, agent_id="eng"))
+        self.assertFalse(self.engine.world.is_walkable(5, 9, agent_id="stalker"))
+        self.assertFalse(self.engine.world.is_walkable(5, 9, agent_id="guard"))
+
+    def test_03_empty_rooms_build_furniture_and_study_blueprint(self) -> None:
+        eng = self.engine.agents["eng"]
+        self.assertEqual(eng.built_items, [])
+        self.assertEqual(len(eng.unlocked_recipes), 20)
+
+        # Строим кровать и верстак
+        eng.inventory["wood"] = 6
+        eng.inventory["cloth"] = 3
+        eng.inventory["stone"] = 3
+        self.engine.ledger.record_produced("wood", 6)
+        self.engine.ledger.record_produced("cloth", 3)
+        self.engine.ledger.record_produced("stone", 3)
+
+        ok_bed, _ = self.engine.ledger.build_furniture(1, eng, "bed")
+        self.assertTrue(ok_bed)
+        self.assertIn("bed", eng.built_items)
+
+        ok_wb, _ = self.engine.ledger.build_furniture(1, eng, "workbench")
+        self.assertTrue(ok_wb)
+        self.assertIn("workbench", eng.built_items)
+
+        # Изучаем обрывок чертежа -> открывается +2 новых рецепта из 1000
+        eng.inventory["blueprint_scrap"] = 1
+        self.engine.ledger.record_produced("blueprint_scrap", 1)
+        ok_bp, msg_bp = self.engine.ledger.study_blueprint(eng)
+        self.assertTrue(ok_bp)
+        self.assertEqual(len(eng.unlocked_recipes), 22)
+        self.assertIn("22/1000", msg_bp)
+
+    def test_04_direct_barter_preserves_conservation_law(self) -> None:
+        eng = self.engine.agents["eng"]
+        medic = self.engine.agents["medic"]
+        eng.inventory["iron"] = eng.inventory.get("iron", 0) + 2
+        medic.inventory["cloth"] = medic.inventory.get("cloth", 0) + 2
+        self.engine.ledger.record_produced("iron", 2)
+        self.engine.ledger.record_produced("cloth", 2)
+
+        ok, msg = self.engine.ledger.execute_barter(1, eng, medic, "iron", 1, "cloth", 1)
+        self.assertTrue(ok, msg)
+        self.assertEqual(eng.barter_count, 1)
+        self.assertEqual(medic.barter_count, 1)
+
+        cons_ok, diffs = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers
+        )
+        self.assertTrue(cons_ok, f"Нарушен закон сохранения после бартера: {diffs}")
+
+    def test_05_suit_wear_and_resource_repair(self) -> None:
+        suit = self.engine.suits["suit_1"]
+        eng = self.engine.agents["eng"]
+
+        # Обычная поломка до 45% -> чинится за iron + cloth
+        suit.integrity = 45.0
+        self.assertEqual(suit.condition_label(), "ПОТЁРТЫЙ")
+        ok, msg = self.engine.ledger.repair_suit_with_resources(1, eng, suit)
+        self.assertTrue(ok, msg)
+        self.assertAlmostEqual(suit.integrity, 85.0, places=1)
+
+        # Полная поломка до 0% -> требует капремонт (iron×2 + cloth×2 + electronics×1)
+        suit.integrity = 0.0
+        self.assertEqual(suit.condition_label(), "СЛОМАН")
+        ok2, msg2 = self.engine.ledger.repair_suit_with_resources(1, eng, suit)
+        self.assertTrue(ok2, msg2)
+        self.assertAlmostEqual(suit.integrity, 85.0, places=1)
+
+    def test_06_airlock_jam_and_unjam_resumes_expeditions(self) -> None:
+        # Заклиниваем внешний шлюз -> путь в Пустошь не строится
+        self.engine.god_toggle_jam_door("door_airlock_out")
+        self.assertTrue(self.engine._is_airlock_jammed())
+
+        stalker = self.engine.agents["stalker"]
+        stalker.x, stalker.y = 28.0, 14.0
+        stalker.room = "airlock"
+        stalker.suit_id = "suit_1"
+        self.engine.suits["suit_1"].owner_id = "stalker"
+        self.assertFalse(self.engine._set_agent_path(stalker, "poi_forest"))
+
+        # Снимаем блокировку шлюза -> кулдауны сброшены и путь в Пустошь СРАЗУ строится!
+        self.engine.god_toggle_jam_door("door_airlock_out")
+        self.assertFalse(self.engine._is_airlock_jammed())
+        self.assertEqual(stalker.action_cooldown, 0.0)
+        self.assertTrue(self.engine._set_agent_path(stalker, "poi_forest"))
+        self.assertGreater(len(stalker.path), 0)
+
+    def test_07_english_and_repetition_filters(self) -> None:
+        self.assertTrue(is_mostly_english("Move to container c_red_1."))
+        self.assertFalse(is_mostly_english("Пойду добуду железо и починю скафандр."))
+        self.assertTrue(is_repetitive("Нужно срочно добыть металл.", ["Нужно срочно добыть металл!"]))
+        self.assertFalse(is_repetitive("Кто хочет обменять дерево на ткань?", ["Нужно срочно добыть металл."]))
+
+    def test_08_two_log_files_written(self) -> None:
+        self.engine.logger.log_error("TEST", "Проверка записи ошибки")
+        self.engine.logger.log_thought(1, "День", "Виктор", "Комната Виктора", "Нужно собрать верстак", action="build")
+        self.engine.logger.log_dialog(1, "День", "Лиса", "Общий зал", "Добыла обрывок чертежа!")
+        err_txt = self.engine.logger.errors_path.read_text(encoding="utf-8")
+        dlg_txt = self.engine.logger.dialogs_path.read_text(encoding="utf-8")
+        self.assertIn("Проверка записи ошибки", err_txt)
+        self.assertIn("Нужно собрать верстак", dlg_txt)
+        self.assertIn("Добыла обрывок чертежа!", dlg_txt)
+
+    def test_09_simulation_steps_stable_with_monsters_and_conservation(self) -> None:
+        self.assertEqual(len(self.engine.monsters), 6)
+        for _ in range(180):
+            self.engine.step(0.1)
+        cons_ok, diffs = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers
+        )
+        self.assertTrue(cons_ok, f"Нарушение закона сохранения после 180 шагов: {diffs}")
+
+
+    def test_10_stage3_features_corpse_airdrop_trait_deceptions(self) -> None:
+        from config import CHRONICLE_NUM_CTX
+        self.assertEqual(CHRONICLE_NUM_CTX, 65536)
+
+        # Смена скрытой черты Богом
+        msg = self.engine.god_set_trait("eng", "saboteur")
+        self.assertIn("Саботажник", msg)
+        self.assertEqual(self.engine.agents["eng"].hidden_trait, "saboteur")
+
+        # Аирдроп по координатам (пистолет и компромат) сохраняет Ledger OK
+        self.engine.god_airdrop_xy(38.0, 12.0, "pistol")
+        self.engine.god_airdrop_xy(40.0, 14.0, "kompromat")
+        self.assertEqual(len(self.engine.ground_drops), 2)
+        ok, diffs = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers,
+            corpses=self.engine.corpses, ground_drops=self.engine.ground_drops,
+        )
+        self.assertTrue(ok, f"Ledger diff after ground drops: {diffs}")
+
+        # Лут на теле погибшего + сохранение баланса
+        vic = self.engine.agents["hacker"]
+        vic.inventory["iron"] = vic.inventory.get("iron", 0) + 2
+        self.engine.ledger.record_produced("iron", 2)
+        self.engine._kill_agent(vic, "тестовая гибель")
+        self.assertEqual(len(self.engine.corpses), 1)
+        ok2, diffs2 = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers,
+            corpses=self.engine.corpses, ground_drops=self.engine.ground_drops,
+        )
+        self.assertTrue(ok2, f"Ledger diff after death corpse loot: {diffs2}")
+
+        # Таблица deceptions в SQLite
+        self.engine.db.log_deception("1", 1, "eng", "medic", "fake_code", "Подсунул фейковый код", True)
+        decs = self.engine.db.list_deceptions("1")
+        self.assertEqual(len(decs), 1)
+        self.assertEqual(decs[0]["kind"], "fake_code")
+
+
+    def test_11_v6_council_beacon_directives(self) -> None:
+        import asyncio
+        # 1. LLM directives sync (boycott + strategy_focus + partner)
+        eng_a = self.engine.agents["eng"]
+        eng_a.personal_strategy = "Собирать Радиомаяк эвакуации и копить броню"
+        eng_a.trust["hacker"] = -40.0
+        eng_a.trust["stalker"] = 25.0
+        self.engine._sync_agent_directives(eng_a)
+        self.assertIn("hacker", eng_a.boycott_ids)
+        self.assertEqual(eng_a.preferred_partner_id, "stalker")
+        self.assertIn(eng_a.strategy_focus, ("beacon", "armor_first"))
+
+        # 2. Council meeting & voting
+        for a in self.engine.agents.values():
+            if a.id != "hacker":
+                a.trust["hacker"] = -40.0
+        self.engine.pending_incident = {"kind": "kompromat", "suspect_id": "hacker", "reason": "Тестовый компромат"}
+        asyncio.run(self.engine._run_council_meeting())
+        self.assertIsNotNone(self.engine.last_council)
+        self.assertEqual(self.engine.last_council["verdict"], "exile")
+        self.assertTrue(self.engine.agents["hacker"].exiled)
+
+        # 3. Evacuation Beacon contribution preserves Ledger OK
+        eng_a.inventory["iron"] = eng_a.inventory.get("iron", 0) + 1
+        self.engine.ledger.record_produced("iron", 1)
+        eng_a.work_kind = "beacon:iron"
+        self.engine._finish_work(eng_a)
+        self.assertGreater(self.engine.beacon["progress"], 0.0)
+        ok, diffs = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers,
+            corpses=self.engine.corpses, ground_drops=self.engine.ground_drops,
+        )
+        self.assertTrue(ok, f"Ledger diff after beacon: {diffs}")
+
+
+
+    def test_12_v7_laws_sabotage_rumors_mood_hope(self) -> None:
+        # 1. Book of Laws toggle & Hope/Discontent
+        msg = self.engine.god_toggle_law("work_for_food")
+        self.assertIn("work_for_food", self.engine.active_laws)
+        self.assertIn("Трудовая повинность", msg)
+        disc_after_law = self.engine.discontent
+        self.assertGreater(disc_after_law, 15.0)
+
+        # 2. Frostpunk Riot at 100% Discontent preserves Ledger OK
+        self.engine._adjust_hope_discontent(0.0, 95.0)
+        self.assertLess(self.engine.discontent, 100.0)
+        self.assertTrue(any(m["kind"] == "riot" for m in self.engine.milestones))
+        ok1, diffs1 = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers,
+            corpses=self.engine.corpses, ground_drops=self.engine.ground_drops,
+        )
+        self.assertTrue(ok1, f"Ledger diff after riot: {diffs1}")
+
+        # 3. RimWorld break_binge & break_catatonic + mood_modifiers
+        a = self.engine.agents["eng"]
+        a.stress = 92.0
+        a.hunger = 60.0
+        a.work_kind = "break_binge"
+        self.engine._finish_work(a)
+        self.assertLess(a.stress, 92.0)
+        self.assertTrue(any(m["key"] == "binge" for m in a.mood_modifiers))
+        ok2, diffs2 = self.engine.ledger.verify_conservation(
+            self.engine.agents, self.engine.pois, self.engine.containers,
+            corpses=self.engine.corpses, ground_drops=self.engine.ground_drops,
+        )
+        self.assertTrue(ok2, f"Ledger diff after break_binge: {diffs2}")
+
+        # 4. SS13 delayed silent sabotage (oxygen_valve + poison_dispenser) + Smallville Rumor
+        sab = self.engine.agents["hacker"]
+        wit = self.engine.agents["medic"]
+        sab.room = "generator"
+        wit.room = "generator"
+        o2_before = self.engine.oxygen
+        self.engine._plant_delayed_sabotage(sab, "oxygen_valve")
+        self.assertEqual(len(self.engine.delayed_sabotages), 1)
+        self.assertGreaterEqual(len(self.engine.rumors), 1)
+        self.engine._step_delayed_sabotages(50.0)
+        self.assertLess(self.engine.oxygen, o2_before)
+
+        # 5. Rumor diffusion + AI Town beliefs + Werewolf alibi_log
+        other = self.engine.agents["stalker"]
+        other.room = "generator"
+        self.engine._record_alibi(other, "generator")
+        self.assertGreaterEqual(len(other.alibi_log), 1)
+        self.engine._spread_rumors()
+        self.engine._update_beliefs()
+        self.assertGreater(len(wit.beliefs), 0)
+
+        # 6. Checkpoint save & load preserves v7 fields
+        cp_id = self.engine.save_checkpoint("v7 test cp")
+        self.engine.active_laws.clear()
+        self.engine.hope = 5.0
+        self.assertTrue(self.engine.load_checkpoint(cp_id))
+        self.assertIn("work_for_food", self.engine.active_laws)
+        self.assertGreater(self.engine.hope, 5.0)
+
+
+
+    def test_13_v10_airdrop_pickup_scarcity_council_projects(self) -> None:
+        """v10: реальный подбор аирдропа без петли скафандра, дефицит без магии раздатчика, очистка воды, Совет с баннером, проекты и необратимая смерть."""
+        eng = self.engine
+        eng.step(0.05)
+
+        # 1. Аирдроп в Пустошь действительно собирается жителем!
+        eng.god.airdrop_at_xy(36.0, 5.0, "materials")
+        self.assertEqual(len(eng.ground_drops), 1)
+        for _ in range(450):
+            eng.step(0.1)
+            if not eng.ground_drops:
+                break
+        self.assertEqual(len(eng.ground_drops), 0, f"Аирдроп не был подобран! Осталось: {list(eng.ground_drops.keys())}")
+        ok, diffs = eng.ledger.verify_conservation(eng.agents, eng.pois, eng.containers, corpses=eng.corpses, ground_drops=eng.ground_drops)
+        self.assertTrue(ok, f"Ledger нарушен после подбора аирдропа: {diffs}")
+
+        # 2. Раздатчик больше НЕ генерирует еду/воду из воздуха при пустом складе!
+        eng.ledger.consume_from_storage(eng.day, "rations", eng.ledger.storage["rations"], "тест дефицита")
+        eng.ledger.consume_from_storage(eng.day, "water", eng.ledger.storage["water"], "тест дефицита")
+        a = eng.agents["eng"]
+        a.inventory["goods"] = a.inventory.get("goods", 0) + 1
+        eng.ledger.record_produced("goods", 1)
+        ok_ex, msg_ex = eng.ledger.exchange_goods_for_food_water(eng.day, a)
+        self.assertFalse(ok_ex, f"Пустой раздатчик не должен создавать еду/воду из воздуха: {msg_ex}")
+        self.assertGreaterEqual(a.inventory.get("goods", 0), 1)
+
+        # 3. Очистка воды и готовка пайка из реального сырья + Ledger OK
+        a.inventory["coal"] = a.inventory.get("coal", 0) + 3
+        a.inventory["cloth"] = a.inventory.get("cloth", 0) + 2
+        a.inventory["wood"] = a.inventory.get("wood", 0) + 2
+        eng.ledger.record_produced("coal", 3)
+        eng.ledger.record_produced("cloth", 2)
+        eng.ledger.record_produced("wood", 2)
+        ok_w, _ = eng.ledger.purify_water(eng.day, a, has_purifier=True)
+        ok_f, _ = eng.ledger.cook_rations(eng.day, a)
+        self.assertTrue(ok_w and ok_f)
+        ok, diffs = eng.ledger.verify_conservation(eng.agents, eng.pois, eng.containers, corpses=eng.corpses, ground_drops=eng.ground_drops)
+        self.assertTrue(ok, f"Ledger нарушен после очистки/готовки: {diffs}")
+
+        # 4. Коллективный проект бункера (Водоочиститель) + сейв/лоад + Ledger OK
+        a.inventory["iron"] = a.inventory.get("iron", 0) + 1
+        eng.ledger.record_produced("iron", 1)
+        a.work_kind = "project:water_purifier:iron"
+        eng._finish_work(a)
+        self.assertGreater(eng.bunker_projects["water_purifier"]["progress"], 0.0)
+        cp_id = eng.save_checkpoint("v10 proj cp")
+        eng.bunker_projects["water_purifier"]["progress"] = 0.0
+        self.assertTrue(eng.load_checkpoint(cp_id))
+        self.assertGreater(eng.bunker_projects["water_purifier"]["progress"], 0.0)
+
+        # 5. Совет бункера: баннер, vote_details и ненулевая драма
+        eng.discontent = 65.0
+        eng.agents["hacker"].known_rumors.append("Виктор крутился у генератора")
+        eng.pending_incident = {"kind": "theft", "suspect_id": "eng", "reason": "Тестовый конфликт за паёк"}
+        import asyncio
+        asyncio.run(eng._run_council_meeting())
+        self.assertGreater(eng.council_banner_timer, 0.0)
+        self.assertIsNotNone(eng.last_council)
+        self.assertGreaterEqual(len(eng.last_council.get("vote_details", [])), 4)
+        st = eng.get_client_state()
+        self.assertGreater(st["council_banner_timer"], 0.0)
+        self.assertIn("water_purifier", st["bunker_projects"])
+
+        # 6. Необратимая смерть (6 -> 5) и шок выживших
+        alive_before = sum(1 for x in eng.agents.values() if x.alive and not x.exiled)
+        victim = next(x for x in eng.agents.values() if x.alive and not x.exiled and x.id != "eng")
+        survivor = next(x for x in eng.agents.values() if x.alive and not x.exiled and x.id != victim.id)
+        stress_before = survivor.stress
+        eng._kill_agent(victim, "погиб(ла) в тесте")
+        alive_after = sum(1 for x in eng.agents.values() if x.alive and not x.exiled)
+        self.assertEqual(alive_after, alive_before - 1)
+        self.assertGreaterEqual(survivor.stress, min(100.0, stress_before + 20.0))
+        ok, diffs = eng.ledger.verify_conservation(eng.agents, eng.pois, eng.containers, corpses=eng.corpses, ground_drops=eng.ground_drops)
+        self.assertTrue(ok, f"Ledger нарушен после смерти: {diffs}")
+
+
+    def test_14_v11_leak_seal_i18n_and_anti_leak_filter(self) -> None:
+        """v11: герметизация утечки радиации, фильтр утечек LLM (/end, <think>, JSON, ID) и переключение языка RU/EN."""
+        from anti_cheat import sanitize_text
+        from i18n import get_lang, set_lang
+
+        # 1. Анти-утечка в речи агентов: /end, <think>, <|im_end|>, JSON, служебные функции и ID вырезаются начисто
+        dirty = '<think>internal plan</think>[фильтр]Иду в Супермаркет! /end <|im_end|> {"action":"move_to"} exchange_food_water() poi_market room_eng door_airlock_out </s> [INST]'
+        clean = sanitize_text(dirty)
+        self.assertEqual(clean, "Иду в Супермаркет!")
+        for forbidden in ("/end", "<think>", "im_end", "move_to", "exchange_food_water", "poi_market", "room_eng", "door_airlock_out", "[фильтр]", "[INST]", "</s>"):
+            self.assertNotIn(forbidden, clean)
+
+        # 2. Утечка радиации не висит вечно: жители герметизируют её и вентиляция очищает
+        eng = self.engine
+        eng.god.radiation_leak("common")
+        self.assertIn("common", eng.room_leaks)
+        for _ in range(300):
+            eng.step(0.2)
+            if "common" not in eng.room_leaks:
+                break
+        self.assertNotIn("common", eng.room_leaks, "Утечка радиации должна быть устранена!")
+
+        # 3. Переключение языка RU <-> EN
+        prev = get_lang()
+        try:
+            self.assertEqual(set_lang("en"), "en")
+            self.assertEqual(eng.get_client_state()["lang"], "en")
+            self.assertEqual(set_lang("ru"), "ru")
+            self.assertEqual(eng.get_client_state()["lang"], "ru")
+        finally:
+            set_lang(prev)
+
+
+if __name__ == "__main__":
+    unittest.main()
