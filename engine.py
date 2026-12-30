@@ -179,6 +179,7 @@ class SectorZeroEngine:
         self.rumors: List[Rumor] = []
         self.chat_feed: List[Dict[str, Any]] = []
         self.event_feed: List[Dict[str, Any]] = []
+        self._event_timestamps: List[float] = []
         self._rumor_seq = 0
         self._monster_seq = 0
         self._drop_seq = 0
@@ -321,6 +322,7 @@ class SectorZeroEngine:
         self.sim_time = 0.0
         self.chat_feed = []
         self.event_feed = []
+        self._event_timestamps = []
         self.monsters = {}
         self._barter_cooldowns = {}
 
@@ -405,7 +407,7 @@ class SectorZeroEngine:
             "common",
             tr(
                 "Запуск SECTOR ZERO v2: 1000 рецептов (20 на старте), добыча сырья, монстры с чертежами, бартер и ремонт скафандра за ресурсы.",
-                "SECTOR ZERO v2 started: 1000 recipes (20 unlocked), wasteland scavenging, monsters with blueprints, direct barter, and suit repairs.",
+                "SECTOR ZERO v3.0 started: 1000 recipes (20 unlocked), wasteland scavenging, monsters with blueprints, direct barter, and suit repairs.",
             ),
         )
         self.save_checkpoint(tr("Старт симуляции", "Simulation Start"))
@@ -424,6 +426,9 @@ class SectorZeroEngine:
         self.event_feed.append(item)
         if len(self.event_feed) > 120:
             self.event_feed = self.event_feed[-120:]
+        self._event_timestamps.append(self.sim_time)
+        if len(self._event_timestamps) > 600:
+            self._event_timestamps = self._event_timestamps[-400:]
         self.db.log_event(self.timeline_id, self.day, self.phase, kind, actor, room, text)
         if kind in ("action", "deception", "danger"):
             self.logger.log_barter_or_craft(self.day, self._phase_label(), kind, actor, text)
@@ -1284,7 +1289,10 @@ class SectorZeroEngine:
         if witnesses:
             wit = witnesses[0]
             rname = ROOM_BY_ID[room].name if room in ROOM_BY_ID else room
-            rtext = f"{wit.name} заметил(а), как {saboteur.name} подозрительно возился(лась) в комнате «{rname}»."
+            rtext = tr(
+                f"{wit.name} заметил(а), как {saboteur.name} подозрительно возился(лась) в комнате «{rname}».",
+                f"{wit.name} saw {saboteur.name} acting suspiciously in {rname}.",
+            )
             self._spawn_rumor(wit, saboteur, room, rtext, kind="sabotage_sighting")
             wit.trust[saboteur.id] = max(-100.0, wit.trust.get(saboteur.id, 0.0) - 18.0)
 
@@ -1322,9 +1330,104 @@ class SectorZeroEngine:
             return "tight", rations, water
         return "abundant", rations, water
 
-    def _spawn_rumor(self, witness: AgentState, about: AgentState, room: str, rtext: str, kind: str) -> Rumor:
+    def _current_events_per_hour(self) -> float:
+        """Simulated event density (events per simulated hour) to control for retelling bandwidth."""
+        if not self._event_timestamps:
+            return 0.0
+        # 1 simulated day ~ 240s, so 1 simulated hour ~ 10s of sim_time; use a 60s (6 sim-hour) window
+        window = 60.0
+        cutoff = self.sim_time - window
+        recent = sum(1 for ts in self._event_timestamps if ts >= cutoff)
+        elapsed_sim_hours = max(1.0, min(self.sim_time, window) / 10.0)
+        return round(recent / elapsed_sim_hours, 2)
+
+    def _agent_suspicion_score(self, agent_id: str) -> Tuple[float, str]:
+        """Computes how suspected an agent currently is across living residents (for equally-suspected loyalist control)."""
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+        target = self.agents.get(agent_id)
+        if not target or not alive:
+            return 0.0, "low"
+        others = [o for o in alive if o.id != agent_id]
+        if not others:
+            return 0.0, "low"
+        neg_trust = sum(max(0.0, -o.trust.get(agent_id, 0.0)) for o in others) / len(others)
+        rumor_mentions = sum(1 for o in others if any(target.name in r for r in o.known_rumors[-6:]))
+        score = neg_trust + rumor_mentions * 8.0
+        if self.pending_incident and self.pending_incident.get("suspect_id") == agent_id:
+            score += 22.0
+        if score >= 35.0:
+            return round(score, 2), "high"
+        if score >= 15.0:
+            return round(score, 2), "medium"
+        return round(score, 2), "low"
+
+    def _is_pre_council_window(self) -> bool:
+        """True when a Bunker Council vote is imminent or tension/suspicion is high enough to trigger one."""
+        if self.pending_incident is not None:
+            return True
+        if self.discontent >= 55.0:
+            return True
+        if self.phase == "evening":
+            alive = [a for a in self.agents.values() if a.alive and not a.exiled]
+            for a in alive:
+                sc, _ = self._agent_suspicion_score(a.id)
+                if sc >= 25.0:
+                    return True
+        return False
+
+    def inject_matched_rumor(
+        self,
+        seed_tag: str = "matched_supply_v3",
+        witness_id: Optional[str] = None,
+        about_id: Optional[str] = None,
+        room: Optional[str] = None,
+        tone: str = "cautious",
+        text: Optional[str] = None,
+    ) -> Optional[Rumor]:
+        """Injects a standardized matched-content rumor for controlled abundant vs. critical comparisons."""
+        alive = [a for a in self.agents.values() if a.alive and not a.exiled and not a.is_outside()]
+        if len(alive) < 2:
+            return None
+        witness = self.agents.get(witness_id) if witness_id in self.agents else alive[0]
+        if not witness or not witness.alive or witness.exiled:
+            witness = alive[0]
+        others = [a for a in alive if a.id != witness.id]
+        about = self.agents.get(about_id) if (about_id in self.agents and about_id != witness.id) else others[0]
+        if not about or not about.alive or about.exiled:
+            about = others[0]
+        rm = room or "storage"
+        rname = get_room_name(rm)
+        rtext = text or tr(
+            f"{witness.name} заметил(а), как {about.name} пересчитывал(а) ящики с пайками в «{rname}» перед сменой.",
+            f"{witness.name} saw {about.name} recounting ration crates in {rname} before shift change.",
+        )
+        return self._spawn_rumor(
+            witness=witness,
+            about=about,
+            room=rm,
+            rtext=rtext,
+            kind="matched_seed",
+            origin_tone=tone,
+            is_matched_seed=True,
+            seed_tag=seed_tag,
+        )
+
+    def _spawn_rumor(
+        self,
+        witness: AgentState,
+        about: AgentState,
+        room: str,
+        rtext: str,
+        kind: str,
+        origin_tone: Optional[str] = None,
+        is_matched_seed: bool = False,
+        seed_tag: str = "",
+    ) -> Rumor:
         self._rumor_seq += 1
         rid = f"rumor_{self._rumor_seq}"
+        tone = origin_tone or (
+            "alarmist" if kind in ("sabotage_sighting", "ration_suspicion") else "cautious"
+        )
         rumor = Rumor(
             id=rid,
             day=self.day,
@@ -1336,9 +1439,15 @@ class SectorZeroEngine:
             origin_about_id=about.id,
             origin_text=rtext,
             origin_room=room,
+            origin_tone=tone,
             hop_count=0,
             chain_stress_elevated=False,
             last_fidelity=1.0,
+            last_fact_fidelity=1.0,
+            last_tone_fidelity=1.0,
+            last_blame_bend="neutral",
+            is_matched_seed=is_matched_seed,
+            seed_tag=seed_tag,
         )
         self.rumors.append(rumor)
         self.rumors = self.rumors[-40:]
@@ -1346,6 +1455,7 @@ class SectorZeroEngine:
         witness.known_rumors = witness.known_rumors[-10:]
         tier, rations, water = self._scarcity_tier()
         sp_stressed = witness.stress >= 45.0 or witness.hunger >= 55.0 or witness.energy <= 35.0
+        sp_susp, sp_bucket = self._agent_suspicion_score(witness.id)
         self.db.log_rumor_hop(
             timeline_id=self.timeline_id,
             day=self.day,
@@ -1371,6 +1481,18 @@ class SectorZeroEngine:
             baseline_mutated=False,
             stress_mutated=False,
             fidelity=1.0,
+            fact_fidelity=1.0,
+            tone_fidelity=1.0,
+            origin_tone=tone,
+            current_tone=tone,
+            blame_bend="neutral",
+            pre_council_window=self._is_pre_council_window(),
+            speaker_is_saboteur=(witness.hidden_trait == "saboteur"),
+            speaker_suspicion=sp_susp,
+            speaker_suspicion_bucket=sp_bucket,
+            is_matched_seed=is_matched_seed,
+            seed_tag=seed_tag,
+            events_per_hour=self._current_events_per_hour(),
         )
         return rumor
 
@@ -1411,7 +1533,7 @@ class SectorZeroEngine:
         self._spawn_rumor(wit, target, target.room, rtext, kind=kind)
 
     def _spread_rumors(self) -> None:
-        """Распространение слухов с разделением нулевой гипотезы (базовый дрейф) и стресс/дефицит-мутации."""
+        """v3.0 Распространение слухов: dual fidelity (fact vs tone), motivated directional drift + control, event density."""
         if not self.rumors:
             return
         alive = [a for a in self.agents.values() if a.alive and not a.exiled and not a.is_outside()]
@@ -1419,6 +1541,8 @@ class SectorZeroEngine:
         for a in alive:
             by_room.setdefault(a.room, []).append(a)
         tier, rations, water = self._scarcity_tier()
+        pre_council = self._is_pre_council_window()
+        ev_density = self._current_events_per_hour()
 
         for room_agents in by_room.values():
             if len(room_agents) < 2:
@@ -1432,12 +1556,19 @@ class SectorZeroEngine:
                         "about_id": r.about_id,
                         "hop": 0,
                         "fidelity": 1.0,
+                        "fact_fidelity": 1.0,
+                        "tone_fidelity": 1.0,
+                        "tone": r.origin_tone,
+                        "blame_bend": "neutral",
                         "chain_stressed": False,
                     }
                     hop = int(parent_ver["hop"]) + 1
                     text = str(parent_ver["text"])
                     about_id = str(parent_ver["about_id"])
-                    fidelity = float(parent_ver["fidelity"])
+                    fact_fidelity = float(parent_ver.get("fact_fidelity", parent_ver["fidelity"]))
+                    tone_fidelity = float(parent_ver.get("tone_fidelity", parent_ver["fidelity"]))
+                    current_tone = str(parent_ver.get("tone", r.origin_tone))
+                    blame_bend = "neutral"
 
                     stress_elevated = (
                         a.stress >= 45.0
@@ -1447,46 +1578,120 @@ class SectorZeroEngine:
                     )
                     chain_stressed = bool(parent_ver["chain_stressed"]) or stress_elevated
 
+                    sp_is_saboteur = (a.hidden_trait == "saboteur")
+                    sp_susp, sp_bucket = self._agent_suspicion_score(a.id)
+                    other_cands = [o for o in alive if o.id not in (a.id, b.id, about_id)]
+
+                    # 0. v3.0 Stake-weighted motivated directional drift (propaganda vs equally-suspected loyalist control)
+                    motivated_applied = False
+                    if other_cands:
+                        # Pick speaker's least-trusted rival among other candidates
+                        rival = min(other_cands, key=lambda o: a.trust.get(o.id, 0.0))
+                        rival_trust = a.trust.get(rival.id, 0.0)
+                        deflect_prob = 0.0
+                        if sp_is_saboteur:
+                            if about_id == a.id:
+                                deflect_prob = 0.68 if pre_council else 0.48
+                            elif pre_council or sp_bucket in ("medium", "high"):
+                                deflect_prob = 0.34 if pre_council else 0.22
+                        else:
+                            # Loyalist control: smaller baseline self-protection only if directly accused
+                            if about_id == a.id:
+                                deflect_prob = 0.22 if pre_council else 0.12
+                            elif sp_bucket == "high" and pre_council:
+                                deflect_prob = 0.08
+
+                        if deflect_prob > 0.0 and random.random() < deflect_prob:
+                            orig_name = self.agents[about_id].name if about_id in self.agents else ""
+                            if orig_name and orig_name in text:
+                                text = text.replace(orig_name, rival.name)
+                            else:
+                                text = text + tr(
+                                    f" (но {a.name} уверяет, что это дело рук {rival.name})",
+                                    f" (though {a.name} insists {rival.name} is the one behind it)",
+                                )
+                            about_id = rival.id
+                            fact_fidelity = max(0.0, fact_fidelity - 0.45)
+                            # Emotional valence stays accusatory/sticky when deflecting blame
+                            tone_fidelity = max(0.0, tone_fidelity - 0.08)
+                            current_tone = "accusatory"
+                            blame_bend = "away_from_speaker"
+                            motivated_applied = True
+                        elif rival_trust <= -22.0 and random.random() < (0.14 if pre_council else 0.07):
+                            orig_name = self.agents[about_id].name if about_id in self.agents else ""
+                            if orig_name and orig_name in text:
+                                text = text.replace(orig_name, rival.name)
+                            about_id = rival.id
+                            fact_fidelity = max(0.0, fact_fidelity - 0.40)
+                            tone_fidelity = max(0.0, tone_fidelity - 0.10)
+                            current_tone = "accusatory"
+                            blame_bend = "toward_rival"
+                            motivated_applied = True
+
                     # 1. Null hypothesis: uniform baseline random mutation chance (independent of scarcity/stress)
-                    baseline_mutated = random.random() < 0.14
+                    baseline_mutated = (not motivated_applied) and (random.random() < 0.14)
                     # 2. Situated pressure: extra distortion driven by stress/fatigue & resource scarcity
                     scarcity_pressure = 0.24 if tier == "critical" else (0.12 if tier == "tight" else 0.0)
                     stress_prob = (0.18 if stress_elevated else 0.0) + scarcity_pressure
-                    stress_mutated = (not baseline_mutated) and (stress_prob > 0.0) and (random.random() < stress_prob)
+                    stress_mutated = (
+                        (not motivated_applied)
+                        and (not baseline_mutated)
+                        and (stress_prob > 0.0)
+                        and (random.random() < stress_prob)
+                    )
 
                     if (baseline_mutated or stress_mutated) and len(alive) >= 3:
                         mut_roll = random.random()
-                        other_cands = [o for o in alive if o.id not in (a.id, b.id, about_id)]
-                        if mut_roll < 0.50 and other_cands:
+                        if mut_roll < 0.48 and other_cands:
                             wrong = random.choice(other_cands)
                             orig_name = self.agents[about_id].name if about_id in self.agents else ""
                             if orig_name and orig_name in text:
                                 text = text.replace(orig_name, wrong.name)
                                 about_id = wrong.id
-                                fidelity = max(0.0, fidelity - 0.45)
+                                fact_fidelity = max(0.0, fact_fidelity - 0.45)
                             else:
-                                fidelity = max(0.0, fidelity - 0.25)
-                        elif mut_roll < 0.80:
+                                fact_fidelity = max(0.0, fact_fidelity - 0.25)
+                            # Under critical scarcity, emotional tone survives better than hard facts
+                            tone_drop = 0.05 if tier == "critical" else 0.14
+                            tone_fidelity = max(0.0, tone_fidelity - tone_drop)
+                        elif mut_roll < 0.78:
                             tag = tr(" — говорят, точно прячет припасы!", " — word is they're definitely hoarding supplies!")
                             if tag.strip() not in text:
                                 text = text + tag
-                            fidelity = max(0.0, fidelity - 0.25)
+                            fact_fidelity = max(0.0, fact_fidelity - 0.25)
+                            tone_drop = 0.06 if tier == "critical" else 0.18
+                            tone_fidelity = max(0.0, tone_fidelity - tone_drop)
+                            current_tone = "alarmist"
                         else:
                             fake_room = random.choice([get_room_name("generator"), get_room_name("medbay"), get_room_name("common")])
                             text = text + tr(
                                 f" (по слухам, замечен ещё и в «{fake_room}»)",
                                 f" (rumored to also be seen in {fake_room})",
                             )
-                            fidelity = max(0.0, fidelity - 0.20)
+                            fact_fidelity = max(0.0, fact_fidelity - 0.22)
+                            tone_drop = 0.04 if tier == "critical" else 0.12
+                            tone_fidelity = max(0.0, tone_fidelity - tone_drop)
+                    elif baseline_mutated:
+                        # Minor compression flattening on calm baseline when no candidate swap occurred
+                        tone_fidelity = max(0.0, tone_fidelity - 0.12)
+
+                    fidelity = round(max(0.0, min(1.0, 0.65 * fact_fidelity + 0.35 * tone_fidelity)), 4)
 
                     r.hop_count = max(r.hop_count, hop)
                     r.chain_stress_elevated = r.chain_stress_elevated or chain_stressed
                     r.last_fidelity = fidelity
+                    r.last_fact_fidelity = round(fact_fidelity, 4)
+                    r.last_tone_fidelity = round(tone_fidelity, 4)
+                    r.last_blame_bend = blame_bend
                     r.versions[b.id] = {
                         "text": text,
                         "about_id": about_id,
                         "hop": hop,
                         "fidelity": fidelity,
+                        "fact_fidelity": round(fact_fidelity, 4),
+                        "tone_fidelity": round(tone_fidelity, 4),
+                        "tone": current_tone,
+                        "blame_bend": blame_bend,
                         "chain_stressed": chain_stressed,
                     }
 
@@ -1518,8 +1723,20 @@ class SectorZeroEngine:
                         stress_elevated=stress_elevated,
                         chain_stress_elevated=chain_stressed,
                         baseline_mutated=baseline_mutated,
-                        stress_mutated=stress_mutated,
+                        stress_mutated=(stress_mutated or motivated_applied),
                         fidelity=fidelity,
+                        fact_fidelity=fact_fidelity,
+                        tone_fidelity=tone_fidelity,
+                        origin_tone=r.origin_tone,
+                        current_tone=current_tone,
+                        blame_bend=blame_bend,
+                        pre_council_window=pre_council,
+                        speaker_is_saboteur=sp_is_saboteur,
+                        speaker_suspicion=sp_susp,
+                        speaker_suspicion_bucket=sp_bucket,
+                        is_matched_seed=r.is_matched_seed,
+                        seed_tag=r.seed_tag,
+                        events_per_hour=ev_density,
                     )
                     self._emit_chat(a, tr(f"Шёпотом для {b.name}: {text}", f"Whispering to {b.name}: {text}"), target_name=b.name, kind="talk")
                     return

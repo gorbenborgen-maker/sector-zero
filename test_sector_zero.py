@@ -620,5 +620,160 @@ class TestSectorZeroV2(unittest.TestCase):
             set_lang("ru")
 
 
+
+
+    def test_19_v3_dual_fidelity_and_tone_fact_ratio(self) -> None:
+        """v3.0: Verify fact_fidelity, tone_fidelity, and tone_to_fact_ratio are tracked separately."""
+        td = tempfile.TemporaryDirectory()
+        db = SaveDatabase(Path(td.name) / "t_v3.sqlite")
+        brain = LLMBrain()
+        brain.ollama_online = False
+        eng = SectorZeroEngine(db, brain)
+        eng.init_new_world("t_v3")
+        try:
+            eng.ledger.storage["rations"] = 2
+            eng.ledger.storage["water"] = 2
+            for a in eng.agents.values():
+                a.room = "common"
+                a.stress = 75.0
+                a.hunger = 70.0
+            r = eng.inject_matched_rumor(seed_tag="t19_dual", room="storage", tone="cautious")
+            self.assertIsNotNone(r)
+            self.assertTrue(r.is_matched_seed)
+            for _ in range(25):
+                eng._spread_rumors()
+                eng.sim_time += 10.0
+            hops = [h for h in db.export_rumor_hops(eng.timeline_id) if h["hop"] >= 1]
+            self.assertGreaterEqual(len(hops), 3)
+            for h in hops:
+                self.assertIn("fact_fidelity", h)
+                self.assertIn("tone_fidelity", h)
+                self.assertIn("tone_to_fact_ratio", h)
+                self.assertGreaterEqual(h["fact_fidelity"], 0.0)
+                self.assertLessEqual(h["fact_fidelity"], 1.0)
+                self.assertGreaterEqual(h["tone_fidelity"], 0.0)
+                self.assertLessEqual(h["tone_fidelity"], 1.0)
+            analytics = db.get_rumor_ecology_analytics(eng.timeline_id)
+            self.assertIsNotNone(analytics["by_scarcity"]["critical"]["all"]["avg_fact_fidelity"])
+            self.assertIsNotNone(analytics["by_scarcity"]["critical"]["all"]["avg_tone_fidelity"])
+            self.assertIsNotNone(analytics["by_scarcity"]["critical"]["all"]["avg_tone_to_fact_ratio"])
+        finally:
+            db.close()
+            td.cleanup()
+
+    def test_20_v3_motivated_drift_and_loyalist_control(self) -> None:
+        """v3.0: Verify motivated directional drift tracks Saboteur vs equally-suspected loyalist control."""
+        import random
+        random.seed(42)
+        td = tempfile.TemporaryDirectory()
+        db = SaveDatabase(Path(td.name) / "t_v3.sqlite")
+        brain = LLMBrain()
+        brain.ollama_online = False
+        eng = SectorZeroEngine(db, brain)
+        eng.init_new_world("t_v3")
+        try:
+            agents = list(eng.agents.values())
+            sab = agents[0]
+            loy = agents[1]
+            sab.hidden_trait = "saboteur"
+            loy.hidden_trait = "none"
+            # Put both Saboteur and Loyalist in the same high-suspicion bucket & pre-council window
+            eng.discontent = 70.0
+            for o in agents:
+                o.room = "common"
+                if o.id != sab.id:
+                    o.trust[sab.id] = -45.0
+                if o.id != loy.id:
+                    o.trust[loy.id] = -45.0
+            _, sab_bkt = eng._agent_suspicion_score(sab.id)
+            _, loy_bkt = eng._agent_suspicion_score(loy.id)
+            self.assertEqual(sab_bkt, loy_bkt)
+            self.assertIn(sab_bkt, ("medium", "high"))
+
+            # Run multiple rumor propagations originating from accused Saboteur vs accused Loyalist
+            for i in range(18):
+                eng.rumors.clear()
+                eng.inject_matched_rumor(seed_tag=f"sab_{i}", witness_id=sab.id, about_id=sab.id, room="storage")
+                eng._spread_rumors()
+                eng.rumors.clear()
+                eng.inject_matched_rumor(seed_tag=f"loy_{i}", witness_id=loy.id, about_id=loy.id, room="storage")
+                eng._spread_rumors()
+
+            analytics = db.get_rumor_ecology_analytics(eng.timeline_id)
+            bkt_stats = analytics["motivated_drift"]["by_suspicion_bucket"][sab_bkt]
+            self.assertGreater(bkt_stats["saboteur"]["n"], 0)
+            self.assertGreater(bkt_stats["equally_suspected_loyalist"]["n"], 0)
+            self.assertGreater(
+                bkt_stats["saboteur"]["away_from_speaker_rate"],
+                bkt_stats["equally_suspected_loyalist"]["away_from_speaker_rate"],
+            )
+        finally:
+            db.close()
+            td.cleanup()
+
+    def test_21_v3_matched_content_injection_and_event_density(self) -> None:
+        """v3.0: Verify matched-content injection logs events_per_hour and works across abundant vs critical."""
+        from experiment_rumor_ecology import run_matched_content_pair
+        import tempfile
+        with tempfile.TemporaryDirectory() as td:
+            res = run_matched_content_pair(777, Path(td))
+            self.assertGreaterEqual(res["abundant"]["n"], 3)
+            self.assertGreaterEqual(res["critical"]["n"], 3)
+            self.assertIsNotNone(res["abundant"]["avg_events_per_hour"])
+            self.assertIsNotNone(res["critical"]["avg_events_per_hour"])
+
+    def test_22_v3_preregistration_and_legacy_db_migration(self) -> None:
+        """v3.0: Verify PREREGISTRATION_V3.md exists, evaluator outputs valid verdicts, and v2 DB migrates cleanly."""
+        import sqlite3, tempfile
+        from save_db import SaveDatabase
+        from experiment_rumor_ecology import evaluate_preregistered_hypotheses
+
+        self.assertTrue(Path("PREREGISTRATION_V3.md").exists())
+        mock_agg = {
+            "motivated_drift": {
+                "by_suspicion_bucket": {
+                    "low": {"saboteur": {"n": 0, "away_from_speaker_rate": None}, "equally_suspected_loyalist": {"n": 0, "away_from_speaker_rate": None}},
+                    "medium": {"saboteur": {"n": 10, "away_from_speaker_rate": 0.30}, "equally_suspected_loyalist": {"n": 10, "away_from_speaker_rate": 0.05}},
+                    "high": {"saboteur": {"n": 10, "away_from_speaker_rate": 0.25}, "equally_suspected_loyalist": {"n": 10, "away_from_speaker_rate": 0.05}},
+                }
+            },
+            "by_scarcity": {
+                "abundant": {"all": {"avg_tone_to_fact_ratio": 1.05, "avg_events_per_hour": 3.0}},
+                "tight": {"all": {"avg_tone_to_fact_ratio": 1.15, "avg_events_per_hour": 2.9}},
+                "critical": {"all": {"avg_tone_to_fact_ratio": 1.35, "avg_events_per_hour": 2.8}},
+            },
+        }
+        ev = evaluate_preregistered_hypotheses(mock_agg)
+        self.assertEqual(ev["H1_motivated_drift_controlled"]["verdict"], "SUPPORTED")
+        self.assertEqual(ev["H2_dual_fidelity_ratio"]["verdict"], "SUPPORTED")
+
+        with tempfile.TemporaryDirectory() as td:
+            dbp = Path(td) / "old_v2.db"
+            conn = sqlite3.connect(str(dbp))
+            conn.execute("""
+                CREATE TABLE rumor_hops (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timeline_id TEXT NOT NULL, day INTEGER NOT NULL, phase TEXT NOT NULL,
+                    rumor_id TEXT NOT NULL, hop INTEGER NOT NULL, from_id TEXT NOT NULL, to_id TEXT NOT NULL,
+                    room TEXT NOT NULL, origin_about_id TEXT NOT NULL, current_about_id TEXT NOT NULL,
+                    origin_text TEXT NOT NULL, heard_text TEXT NOT NULL,
+                    bunker_rations INTEGER NOT NULL, bunker_water INTEGER NOT NULL, scarcity_tier TEXT NOT NULL,
+                    speaker_stress REAL NOT NULL, speaker_hunger REAL NOT NULL, speaker_energy REAL NOT NULL,
+                    listener_stress REAL NOT NULL, stress_elevated INTEGER NOT NULL, chain_stress_elevated INTEGER NOT NULL,
+                    baseline_mutated INTEGER NOT NULL, stress_mutated INTEGER NOT NULL, any_mutated INTEGER NOT NULL,
+                    fidelity REAL NOT NULL, created_at REAL NOT NULL
+                )
+            """)
+            conn.commit()
+            conn.close()
+            db = SaveDatabase(dbp)
+            cols = {r[1] for r in db.conn.execute("PRAGMA table_info(rumor_hops)").fetchall()}
+            self.assertIn("fact_fidelity", cols)
+            self.assertIn("tone_fidelity", cols)
+            self.assertIn("blame_bend", cols)
+            self.assertIn("events_per_hour", cols)
+            db.close()
+
+
 if __name__ == "__main__":
     unittest.main()

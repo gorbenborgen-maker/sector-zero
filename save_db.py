@@ -117,6 +117,19 @@ class SaveDatabase:
                 stress_mutated INTEGER NOT NULL,
                 any_mutated INTEGER NOT NULL,
                 fidelity REAL NOT NULL,
+                fact_fidelity REAL NOT NULL DEFAULT 1.0,
+                tone_fidelity REAL NOT NULL DEFAULT 1.0,
+                tone_to_fact_ratio REAL NOT NULL DEFAULT 1.0,
+                origin_tone TEXT NOT NULL DEFAULT 'cautious',
+                current_tone TEXT NOT NULL DEFAULT 'cautious',
+                blame_bend TEXT NOT NULL DEFAULT 'neutral',
+                pre_council_window INTEGER NOT NULL DEFAULT 0,
+                speaker_is_saboteur INTEGER NOT NULL DEFAULT 0,
+                speaker_suspicion REAL NOT NULL DEFAULT 0.0,
+                speaker_suspicion_bucket TEXT NOT NULL DEFAULT 'low',
+                is_matched_seed INTEGER NOT NULL DEFAULT 0,
+                seed_tag TEXT NOT NULL DEFAULT '',
+                events_per_hour REAL NOT NULL DEFAULT 0.0,
                 created_at REAL NOT NULL
             );
 
@@ -144,6 +157,28 @@ class SaveDatabase:
             );
             """
         )
+        # Safe v2 -> v3 schema migration for existing SQLite databases
+        existing_cols = {
+            r[1] for r in cur.execute("PRAGMA table_info(rumor_hops)").fetchall()
+        }
+        v3_migrations = [
+            ("fact_fidelity", "REAL NOT NULL DEFAULT 1.0"),
+            ("tone_fidelity", "REAL NOT NULL DEFAULT 1.0"),
+            ("tone_to_fact_ratio", "REAL NOT NULL DEFAULT 1.0"),
+            ("origin_tone", "TEXT NOT NULL DEFAULT 'cautious'"),
+            ("current_tone", "TEXT NOT NULL DEFAULT 'cautious'"),
+            ("blame_bend", "TEXT NOT NULL DEFAULT 'neutral'"),
+            ("pre_council_window", "INTEGER NOT NULL DEFAULT 0"),
+            ("speaker_is_saboteur", "INTEGER NOT NULL DEFAULT 0"),
+            ("speaker_suspicion", "REAL NOT NULL DEFAULT 0.0"),
+            ("speaker_suspicion_bucket", "TEXT NOT NULL DEFAULT 'low'"),
+            ("is_matched_seed", "INTEGER NOT NULL DEFAULT 0"),
+            ("seed_tag", "TEXT NOT NULL DEFAULT ''"),
+            ("events_per_hour", "REAL NOT NULL DEFAULT 0.0"),
+        ]
+        for col, spec in v3_migrations:
+            if col not in existing_cols:
+                cur.execute(f"ALTER TABLE rumor_hops ADD COLUMN {col} {spec}")
         self.conn.commit()
 
     def ensure_timeline(self, timeline_id: str, name: str, day: int, phase: str, parent_id: Optional[str] = None) -> None:
@@ -347,8 +382,23 @@ class SaveDatabase:
         baseline_mutated: bool,
         stress_mutated: bool,
         fidelity: float,
+        fact_fidelity: Optional[float] = None,
+        tone_fidelity: Optional[float] = None,
+        origin_tone: str = "cautious",
+        current_tone: str = "cautious",
+        blame_bend: str = "neutral",
+        pre_council_window: bool = False,
+        speaker_is_saboteur: bool = False,
+        speaker_suspicion: float = 0.0,
+        speaker_suspicion_bucket: str = "low",
+        is_matched_seed: bool = False,
+        seed_tag: str = "",
+        events_per_hour: float = 0.0,
     ) -> None:
         any_mut = 1 if (baseline_mutated or stress_mutated) else 0
+        ff = float(fidelity if fact_fidelity is None else fact_fidelity)
+        tf = float(fidelity if tone_fidelity is None else tone_fidelity)
+        ratio = round(tf / max(0.05, ff), 4)
         self.conn.execute(
             """
             INSERT INTO rumor_hops (
@@ -357,9 +407,14 @@ class SaveDatabase:
                 bunker_rations, bunker_water, scarcity_tier,
                 speaker_stress, speaker_hunger, speaker_energy, listener_stress,
                 stress_elevated, chain_stress_elevated,
-                baseline_mutated, stress_mutated, any_mutated, fidelity, created_at
+                baseline_mutated, stress_mutated, any_mutated, fidelity,
+                fact_fidelity, tone_fidelity, tone_to_fact_ratio,
+                origin_tone, current_tone, blame_bend,
+                pre_council_window, speaker_is_saboteur, speaker_suspicion,
+                speaker_suspicion_bucket, is_matched_seed, seed_tag, events_per_hour,
+                created_at
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 timeline_id, int(day), str(phase), str(rumor_id), int(hop),
@@ -370,7 +425,17 @@ class SaveDatabase:
                 round(float(speaker_energy), 2), round(float(listener_stress), 2),
                 1 if stress_elevated else 0, 1 if chain_stress_elevated else 0,
                 1 if baseline_mutated else 0, 1 if stress_mutated else 0,
-                any_mut, round(float(fidelity), 4), time.time(),
+                any_mut, round(float(fidelity), 4),
+                round(ff, 4), round(tf, 4), ratio,
+                str(origin_tone), str(current_tone), str(blame_bend),
+                1 if pre_council_window else 0,
+                1 if speaker_is_saboteur else 0,
+                round(float(speaker_suspicion), 2),
+                str(speaker_suspicion_bucket),
+                1 if is_matched_seed else 0,
+                str(seed_tag),
+                round(float(events_per_hour), 2),
+                time.time(),
             ),
         )
         self.conn.commit()
@@ -451,6 +516,10 @@ class SaveDatabase:
                 return {
                     "n": 0,
                     "avg_fidelity": None,
+                    "avg_fact_fidelity": None,
+                    "avg_tone_fidelity": None,
+                    "avg_tone_to_fact_ratio": None,
+                    "avg_events_per_hour": None,
                     "baseline_mutation_rate": None,
                     "stress_mutation_rate": None,
                     "total_mutation_rate": None,
@@ -458,9 +527,29 @@ class SaveDatabase:
             return {
                 "n": n,
                 "avg_fidelity": round(sum(x["fidelity"] for x in items) / n, 4),
+                "avg_fact_fidelity": round(sum(x.get("fact_fidelity", x["fidelity"]) for x in items) / n, 4),
+                "avg_tone_fidelity": round(sum(x.get("tone_fidelity", x["fidelity"]) for x in items) / n, 4),
+                "avg_tone_to_fact_ratio": round(sum(x.get("tone_to_fact_ratio", 1.0) for x in items) / n, 4),
+                "avg_events_per_hour": round(sum(x.get("events_per_hour", 0.0) for x in items) / n, 2),
                 "baseline_mutation_rate": round(sum(x["baseline_mutated"] for x in items) / n, 4),
                 "stress_mutation_rate": round(sum(x["stress_mutated"] for x in items) / n, 4),
                 "total_mutation_rate": round(sum(x["any_mutated"] for x in items) / n, 4),
+            }
+
+        def _bend_agg(items: List[Dict[str, Any]]) -> Dict[str, Any]:
+            n = len(items)
+            if n == 0:
+                return {
+                    "n": 0,
+                    "away_from_speaker_rate": None,
+                    "toward_rival_rate": None,
+                    "neutral_rate": None,
+                }
+            return {
+                "n": n,
+                "away_from_speaker_rate": round(sum(1 for x in items if x.get("blame_bend") == "away_from_speaker") / n, 4),
+                "toward_rival_rate": round(sum(1 for x in items if x.get("blame_bend") == "toward_rival") / n, 4),
+                "neutral_rate": round(sum(1 for x in items if x.get("blame_bend", "neutral") == "neutral") / n, 4),
             }
 
         by_scarcity = {}
@@ -504,9 +593,43 @@ class SaveDatabase:
         if hop3_calm is not None and hop3_stressed is not None:
             divergence = round(hop3_calm - hop3_stressed, 4)
 
+        # v3.0 Motivated directional drift with equally-suspected loyalist control
+        sab_all = [h for h in retellings if h.get("speaker_is_saboteur")]
+        loy_all = [h for h in retellings if not h.get("speaker_is_saboteur")]
+        by_suspicion_bucket = {}
+        for bkt in ("low", "medium", "high"):
+            b_items = [h for h in retellings if h.get("speaker_suspicion_bucket", "low") == bkt]
+            by_suspicion_bucket[bkt] = {
+                "saboteur": _bend_agg([h for h in b_items if h.get("speaker_is_saboteur")]),
+                "equally_suspected_loyalist": _bend_agg([h for h in b_items if not h.get("speaker_is_saboteur")]),
+            }
+
+        pre_council_items = [h for h in retellings if h.get("pre_council_window")]
+        non_pre_council_items = [h for h in retellings if not h.get("pre_council_window")]
+        motivated_drift = {
+            "saboteur_overall": _bend_agg(sab_all),
+            "loyalist_overall": _bend_agg(loy_all),
+            "by_suspicion_bucket": by_suspicion_bucket,
+            "pre_council_window": {
+                "saboteur": _bend_agg([h for h in pre_council_items if h.get("speaker_is_saboteur")]),
+                "loyalist": _bend_agg([h for h in pre_council_items if not h.get("speaker_is_saboteur")]),
+            },
+            "non_pre_council_window": {
+                "saboteur": _bend_agg([h for h in non_pre_council_items if h.get("speaker_is_saboteur")]),
+                "loyalist": _bend_agg([h for h in non_pre_council_items if not h.get("speaker_is_saboteur")]),
+            },
+        }
+
+        matched_retellings = [h for h in retellings if h.get("is_matched_seed")]
+        matched_seed_by_scarcity = {
+            t: _agg([h for h in matched_retellings if h["scarcity_tier"] == t])
+            for t in tiers
+        }
+
         return {
             "total_rumor_events": len(hops),
             "total_retellings": len(retellings),
+            "total_matched_seed_retellings": len(matched_retellings),
             "total_councils": len(councils),
             "overall": _agg(retellings),
             "calm_chain_overall": calm_all,
@@ -515,4 +638,6 @@ class SaveDatabase:
             "by_scarcity": by_scarcity,
             "by_hop": by_hop,
             "council_by_scarcity": council_by_scarcity,
+            "motivated_drift": motivated_drift,
+            "matched_seed_by_scarcity": matched_seed_by_scarcity,
         }

@@ -1,4 +1,4 @@
-"""FastAPI + WebSocket сервер для SECTOR ZERO v2 (каталог 1000 рецептов + скачивание логов ошибок и диалогов)."""
+"""FastAPI + WebSocket сервер для SECTOR ZERO v3.0 (каталог 1000 рецептов + скачивание логов ошибок и диалогов)."""
 from __future__ import annotations
 
 import csv
@@ -58,7 +58,7 @@ async def lifespan(app: FastAPI):
         db.close()
 
 
-app = FastAPI(title="SECTOR ZERO v9", lifespan=lifespan)
+app = FastAPI(title="SECTOR ZERO v3.0", lifespan=lifespan)
 
 
 @app.middleware("http")
@@ -380,7 +380,10 @@ async def api_rumor_ecology_csv():
         "origin_about_id", "current_about_id", "bunker_rations", "bunker_water", "scarcity_tier",
         "speaker_stress", "speaker_hunger", "speaker_energy", "listener_stress",
         "stress_elevated", "chain_stress_elevated", "baseline_mutated", "stress_mutated",
-        "any_mutated", "fidelity", "origin_text", "heard_text",
+        "any_mutated", "fidelity", "fact_fidelity", "tone_fidelity", "tone_to_fact_ratio",
+        "origin_tone", "current_tone", "blame_bend", "pre_council_window",
+        "speaker_is_saboteur", "speaker_suspicion", "speaker_suspicion_bucket",
+        "is_matched_seed", "seed_tag", "events_per_hour", "origin_text", "heard_text",
     ]
     writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
     writer.writeheader()
@@ -391,3 +394,27 @@ async def api_rumor_ecology_csv():
         media_type="text/csv; charset=utf-8",
         headers={"Content-Disposition": 'attachment; filename="rumor_ecology_hops.csv"'},
     )
+
+
+class MatchedRumorReq(BaseModel):
+    seed_tag: str = "matched_supply_v3"
+    witness_id: str | None = None
+    about_id: str | None = None
+    room: str | None = None
+    tone: str = "cautious"
+    text: str | None = None
+
+
+@app.post("/api/rumors/inject_matched")
+async def api_inject_matched_rumor(req: MatchedRumorReq):
+    r = engine.inject_matched_rumor(
+        seed_tag=req.seed_tag,
+        witness_id=req.witness_id,
+        about_id=req.about_id,
+        room=req.room,
+        tone=req.tone,
+        text=req.text,
+    )
+    if not r:
+        raise HTTPException(status_code=400, detail="Need at least 2 living indoor residents")
+    return {"ok": True, "rumor": r.to_dict()}

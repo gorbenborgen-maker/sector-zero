@@ -171,9 +171,15 @@ class Rumor:
     origin_about_id: str = ""
     origin_text: str = ""
     origin_room: str = "common"
+    origin_tone: str = "cautious"
     hop_count: int = 0
     chain_stress_elevated: bool = False
     last_fidelity: float = 1.0
+    last_fact_fidelity: float = 1.0
+    last_tone_fidelity: float = 1.0
+    last_blame_bend: str = "neutral"
+    is_matched_seed: bool = False
+    seed_tag: str = ""
     versions: Dict[str, Dict[str, Any]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
@@ -187,6 +193,10 @@ class Rumor:
                 "about_id": self.origin_about_id,
                 "hop": 0,
                 "fidelity": 1.0,
+                "fact_fidelity": 1.0,
+                "tone_fidelity": 1.0,
+                "tone": self.origin_tone,
+                "blame_bend": "neutral",
                 "chain_stressed": False,
             }
 
@@ -199,11 +209,17 @@ class Rumor:
             "origin_about_id": self.origin_about_id,
             "origin_text": self.origin_text,
             "origin_room": self.origin_room,
+            "origin_tone": self.origin_tone,
             "text": self.text,
             "kind": self.kind,
             "hop_count": self.hop_count,
             "chain_stress_elevated": self.chain_stress_elevated,
             "last_fidelity": round(self.last_fidelity, 3),
+            "last_fact_fidelity": round(self.last_fact_fidelity, 3),
+            "last_tone_fidelity": round(self.last_tone_fidelity, 3),
+            "last_blame_bend": self.last_blame_bend,
+            "is_matched_seed": self.is_matched_seed,
+            "seed_tag": self.seed_tag,
             "witnessed_by": list(self.witnessed_by),
         }
 
