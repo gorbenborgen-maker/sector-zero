@@ -2,7 +2,7 @@
 
 > Autonomous 2.5D post-nuclear bunker survival simulator powered by local LLMs (Ollama) + Utility AI — featuring double-entry resource conservation, dynamic lighting, council trials with room alibis, pre-registered information ecology experiments (dual fact/tone fidelity, motivated directional drift with equally-suspected loyalist controls, matched-content injection), and an interactive God Mode panel.
 
-![SECTOR ZERO 2.5D Bunker Screenshot](docs/screenshot.jpg)
+![SECTOR ZERO 2.5D Bunker Screenshot](docs/screenshot.jpg?v=3)
 
 [English](#english) | [Русский](#русский)
 
