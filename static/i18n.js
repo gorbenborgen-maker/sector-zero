@@ -1,11 +1,11 @@
 /**
- * SECTOR ZERO v2.0 — Client-side RU / EN i18n dictionary & live DOM translator.
+ * SECTOR ZERO v3.0 — Client-side RU / EN i18n dictionary & live DOM translator.
  */
 (function () {
   const I18N = {
     ru: {
-      title: "SECTOR ZERO v2.0 — Выживание, 1000 крафтов, Монстры и Бартер",
-      brand: "SECTOR ZERO v2.0",
+      title: "SECTOR ZERO v3.0 — Выживание, 1000 крафтов, Монстры и Бартер",
+      brand: "SECTOR ZERO v3.0",
       pause: "Пауза",
       resume: "Продолжить",
       reset: "Сброс",
@@ -149,8 +149,8 @@
       },
     },
     en: {
-      title: "SECTOR ZERO v2.0 — Survival, 1000 Crafts, Monsters & Barter",
-      brand: "SECTOR ZERO v2.0",
+      title: "SECTOR ZERO v3.0 — Survival, 1000 Crafts, Monsters & Barter",
+      brand: "SECTOR ZERO v3.0",
       pause: "Pause",
       resume: "Resume",
       reset: "Reset",
